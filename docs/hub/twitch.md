@@ -365,6 +365,11 @@ that sent it. Restarting Hub loses this history; it is not evidence that an
 unconfirmed write failed. Check Twitch before retrying. These safeguards
 were tested with mocked requests; authenticated live behavior remains unverified.
 
+Hub validates ad responses before updating restrictions. A commercial
+acknowledgement without a usable cooldown keeps the conservative Run Ads
+restriction. A malformed schedule cannot reconcile an uncertain write or
+restore the stale countdown. Hub does not retry either write automatically.
+
 Stream online/offline EventSub notifications update stream status and Ads
 controls immediately, then request a fresh snapshot. A snapshot requested
 before that transition cannot overwrite it. The normal periodic snapshot path

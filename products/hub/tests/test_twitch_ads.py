@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
-
-from unittest.mock import Mock
+from io import BytesIO
+from unittest.mock import Mock, patch
 
 from products.hub.automation.variable_providers import AdsVariableProvider
 from products.hub.automation.variable_registry import VariableRegistry
 from products.hub.twitch.ads import AdsService, AdWriteRejected
+from products.hub.twitch.auth import TwitchToken
+from products.hub.twitch.service import TwitchService
 
 
 class FakeTwitchAdsClient:
@@ -167,6 +170,65 @@ class AdsServiceTests(unittest.TestCase):
         self.assertEqual(self.client.commercial_calls, [180])
         self.service.run_commercial(60, now=self.now + timedelta(seconds=45))
         self.assertEqual(self.client.commercial_calls, [180, 60])
+
+    def test_malformed_commercial_success_cannot_allow_a_second_helix_post(self) -> None:
+        token = TwitchToken("fixture", "fixture", 0, ["channel:edit:commercial"], user_id="42")
+        client = TwitchService(auth=Mock(token=token))
+        schedule = {**self.schedule(), "last_ad_at": 0}
+        for invalid in (2**63 - 1, -1, True):
+            with self.subTest(retry_after=invalid):
+                ads = AdsService(client)
+                ads.select_broadcaster("42")
+                ads.set_channel_live(True, session="current-live")
+                ads.apply_schedule(schedule, now=self.now)
+                response = BytesIO(json.dumps({"data": [{
+                    "length": 60, "message": "Starting commercial", "retry_after": invalid,
+                }]}).encode())
+                with patch("products.hub.twitch.live.urlopen", return_value=response) as post:
+                    with self.assertRaisesRegex(ValueError, "acknowledged Run Ads.*usable cooldown"):
+                        ads.run_commercial(60, now=self.now)
+                    self.assertTrue(ads.state.write_failure.unknown)
+                    self.assertTrue(ads.state.commercial_cooldown_unknown)
+                    self.assertFalse(ads.state.schedule_available)
+                    self.assertIsNone(ads.state.manual_retry_until)
+                    with self.assertRaisesRegex(ValueError, "acknowledged Run Ads"):
+                        ads.run_commercial(60, now=self.now)
+                    self.assertTrue(ads.apply_schedule(
+                        schedule, now=self.now, expected_revision=ads.schedule_revision,
+                    ))
+                    with self.assertRaisesRegex(ValueError, "Commercial cooldown is unknown"):
+                        ads.run_commercial(60, now=self.now)
+                    post.assert_called_once()
+                    self.assertEqual(post.call_args.args[0].get_method(), "POST")
+
+    def test_malformed_reconciliation_cannot_clear_snooze_write_uncertainty(self) -> None:
+        schedule = self.schedule()
+        self.service.apply_schedule(schedule, now=self.now)
+        old_revision = self.service.schedule_revision
+        self.client.snooze_next_ad = Mock(side_effect=[TimeoutError(), schedule])
+        with self.assertRaisesRegex(ValueError, "Snooze outcome unknown"):
+            self.service.snooze(now=self.now)
+        issue = self.service.state.write_failure
+        revision = self.service.schedule_revision
+        self.assertFalse(self.service.apply_schedule(
+            {**schedule, "preroll_free_time": 2**63 - 1},
+            now=self.now, expected_revision=revision,
+        ))
+        self.assertIs(self.service.state.write_failure, issue)
+        self.assertFalse(self.service.state.schedule_available)
+        self.assertIsNone(self.service.state.next_at)
+        self.assertFalse(self.service.apply_schedule(
+            schedule, now=self.now, expected_revision=old_revision,
+        ))
+        with self.assertRaisesRegex(ValueError, "Snooze outcome unknown"):
+            self.service.snooze(now=self.now)
+        self.client.snooze_next_ad.assert_called_once()
+        self.assertTrue(self.service.apply_schedule(
+            schedule, now=self.now, expected_revision=revision,
+        ))
+        self.assertIsNone(self.service.state.write_failure)
+        self.assertEqual(self.service.snooze(now=self.now), schedule)
+        self.assertEqual(self.client.snooze_next_ad.call_count, 2)
 
     def test_pending_action_rejects_another_write_without_blocking(self) -> None:
         for action in ("commercial", "snooze"):

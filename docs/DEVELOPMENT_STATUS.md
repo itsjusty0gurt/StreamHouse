@@ -200,6 +200,26 @@ checks, plus the existing Run Ads and Snooze callback-order regressions. An
 offscreen probe also verified token rotation, reauthorization, and auth error
 recovery. Compilation and `git diff --check` passed.
 
+The next merge review on `43b1c25` reproduced two malformed-response
+fail-open paths. An HTTP 200 commercial reply with an unrepresentable
+`retry_after` overflowed after the POST, leaving no cooldown or write
+restriction. After a Snooze timeout, an unrepresentable `preroll_free_time`
+in a reconciliation read could clear the guard before schedule parsing
+failed. Both paths allowed a second mocked write.
+
+AdsService now validates and converts the consumed response fields before
+committing schedule or cooldown state. An acknowledged commercial with an
+unusable cooldown is not shown as a rejection and retains the conservative
+write restriction. A malformed reconciliation read cannot clear uncertainty
+or restore a stale countdown. New mocked regressions cover both payloads,
+non-retry, late reads, and recovery from a fresh valid Snooze schedule.
+Authenticated live behavior remains unverified; the guard still does not
+survive a Hub restart. The feature remains pending acceptance and integration.
+
+Response-validation gate: 54 focused tests and 73 subtests passed. The
+uninterrupted full suite passed 1,738 tests and 474 subtests with no failures,
+errors, skips, or native exits. Compilation and `git diff --check` passed.
+
 **Counters UI lifecycle correction — implemented, offline accepted, and merged.**
 The November 25 local fault log and support-bundle copy show a GUI-thread
 access violation in Counters refresh during channel snapshot application.

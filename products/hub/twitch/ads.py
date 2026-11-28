@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from threading import Lock
-from typing import Callable, Literal, Mapping, Protocol
+from typing import Callable, Literal, Mapping, Protocol, TypeVar
 
 
 AD_WARNING_SECONDS = {
@@ -18,6 +18,8 @@ COMMERCIAL_COOLDOWN_UNKNOWN = (
     "Commercial cooldown is unknown. Check Twitch Creator Dashboard; "
     "the ad schedule does not report the remaining cooldown."
 )
+_ParsedResult = TypeVar("_ParsedResult")
+_MAX_UTC = datetime.max.replace(tzinfo=timezone.utc)
 
 
 class AdWriteRejected(ValueError):
@@ -32,9 +34,15 @@ class AdWriteRejected(ValueError):
 class AdWriteFailure:
     action: Literal["commercial", "snooze"]
     unknown: bool
+    unusable_response: bool = False
 
     @property
     def message(self) -> str:
+        if self.action == "commercial" and self.unusable_response:
+            return (
+                "Twitch acknowledged Run Ads without a usable cooldown. "
+                "Check Twitch for the current ad schedule."
+            )
         if self.unknown:
             name = "Snooze" if self.action == "snooze" else "Run Ads"
             return f"{name} outcome unknown. Check Twitch for the current ad schedule."
@@ -59,6 +67,18 @@ class AdWriteSafety:
     write_failure: AdWriteFailure | None = None
     commercial_uncertain_stream: str | None = None
     manual_retry_until: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _AdSchedule:
+    read_at: datetime
+    present: frozenset[str]
+    next_at: datetime | None
+    snooze_count: int
+    duration: int | None
+    last_at: datetime | None
+    snooze_refresh_at: datetime | None
+    preroll_free_until: datetime | None
 
 
 @dataclass(slots=True)
@@ -139,7 +159,7 @@ class AdsService:
             ):
                 self.schedule_revision += 1
                 self._finish_active_ad()
-                self._apply_schedule(None, now=None, error="")
+                self._apply_schedule(None, error="")
                 self._schedule_key = ""
                 self._fired_warnings.clear()
                 self._previous_next_remaining = None
@@ -174,77 +194,74 @@ class AdsService:
                 expected_revision is not None and expected_revision != self.schedule_revision
             ):
                 return False
-            valid = not error and _valid_snooze_schedule(value)
+            schedule = None
+            if not error and value is not None:
+                try:
+                    schedule = _parse_schedule(value, now)
+                except ValueError as invalid:
+                    error = str(invalid)
             safety = self.state._safety
             if safety.write_failure:
                 if (
                     expected_revision is None
                     or not self.state.channel_live
-                    or not valid
+                    or schedule is None
                 ):
                     return False
-                safety.write_failure = None
-            if (
+            release_commercial = (
                 expected_revision is not None
                 and self.state.channel_live
                 and safety.commercial_uncertain_stream
                 and self.state.stream_session
                 and self.state.stream_session != safety.commercial_uncertain_stream
-                and valid
-                and isinstance(value, Mapping)
-                and _zero_timestamp(value.get("last_ad_at"))
+                and schedule is not None
+                and "last_ad_at" in schedule.present
+                and schedule.last_at is None
                 and self.state.last_at is None
                 and not self.state.in_progress
-            ):
+            )
+            self._apply_schedule(schedule, error=error)
+            if schedule is not None:
+                safety.write_failure = None
+            if release_commercial:
                 # A read in the original stream cannot rule out a commercial
                 # still being processed. Require a confirmed different stream
                 # with no recorded ad. Never infer a cooldown from a timestamp.
                 safety.commercial_uncertain_stream = None
-            self._apply_schedule(value if valid else None, now=now, error=error)
             return True
 
-    def _apply_schedule(
-        self, value: object, *, now: datetime | None, error: str
-    ) -> None:
-        current = _aware(now or datetime.now(timezone.utc))
-        self.state.schedule_available = isinstance(value, Mapping)
-        self.state.schedule_error = str(error).strip()
-        schedule = value if isinstance(value, Mapping) else {}
-        if not self.state.schedule_available:
+    def _apply_schedule(self, schedule: _AdSchedule | None, *, error: str) -> None:
+        self.state.schedule_available = schedule is not None
+        self.state.schedule_error = error.strip()
+        if schedule is None:
+            self.state.next_at = None
             self.state.next_duration = 0
             self.state.snooze_count = 0
             self.state.snooze_refresh_at = None
             self.state.preroll_free_until = None
-        next_at = _timestamp(schedule.get("next_ad_at"))
+            return
+        next_at = schedule.next_at
         next_key = _iso(next_at)
-        if self.state.schedule_available and next_key != self._schedule_key:
+        if next_key != self._schedule_key:
             self._schedule_key = next_key
             self._fired_warnings.clear()
             self._previous_next_remaining = (
-                max(int((next_at - current).total_seconds()), 0) + 1
+                max(int((next_at - schedule.read_at).total_seconds()), 0) + 1
                 if next_at is not None
                 else None
             )
         self.state.next_at = next_at
-        if "duration" in schedule:
-            self.state.next_duration = _nonnegative_int(schedule.get("duration"))
-        if "last_ad_at" in schedule:
-            last = _timestamp(schedule.get("last_ad_at"))
-            if last is not None or not self.state.commercial_cooldown_unknown:
-                self.state.last_at = last
-        if "snooze_refresh_at" in schedule:
-            self.state.snooze_refresh_at = _timestamp(
-                schedule.get("snooze_refresh_at")
-            )
-        if "snooze_count" in schedule:
-            self.state.snooze_count = _nonnegative_int(schedule.get("snooze_count"))
-        if "preroll_free_time" in schedule:
-            preroll_seconds = _nonnegative_int(schedule.get("preroll_free_time"))
-            self.state.preroll_free_until = (
-                current + timedelta(seconds=preroll_seconds)
-                if preroll_seconds
-                else None
-            )
+        self.state.snooze_count = schedule.snooze_count
+        if schedule.duration is not None:
+            self.state.next_duration = schedule.duration
+        if "last_ad_at" in schedule.present and (
+            schedule.last_at is not None or not self.state.commercial_cooldown_unknown
+        ):
+            self.state.last_at = schedule.last_at
+        if "snooze_refresh_at" in schedule.present:
+            self.state.snooze_refresh_at = schedule.snooze_refresh_at
+        if "preroll_free_time" in schedule.present:
+            self.state.preroll_free_until = schedule.preroll_free_until
 
     @contextmanager
     def _ad_action(self):
@@ -271,31 +288,32 @@ class AdsService:
         if state.in_progress:
             raise ValueError("A Twitch ad break is already in progress.")
 
-    def _invalidate_write_schedule(self, origin: AdsState, now: datetime | None) -> None:
+    def _invalidate_write_schedule(self, origin: AdsState) -> None:
         # Even if the user switched away and back during the write, the
         # original broadcaster's current view needs a newly requested read.
         if self.state._safety is origin._safety:
             self.schedule_revision += 1
-            self._apply_schedule(None, now=now, error="")
+            self._apply_schedule(None, error="")
 
     def _perform_write(
         self,
         state: AdsState,
         action: Literal["commercial", "snooze"],
         call: Callable[[], dict],
-        valid_response: Callable[[object], bool],
+        parse_response: Callable[[object], _ParsedResult],
         *,
-        now: datetime | None,
         stream_session: str = "",
-    ) -> dict:
+    ) -> tuple[dict, _ParsedResult]:
+        received_response = False
         try:
             result = call()
-            if not valid_response(result):
-                raise ValueError("Twitch returned an incomplete ad write result.")
-            return result
+            received_response = True
+            return result, parse_response(result)
         except (OSError, HTTPException, ValueError) as error:
             rejected = isinstance(error, AdWriteRejected)
-            failure = AdWriteFailure(action, unknown=not rejected)
+            failure = AdWriteFailure(
+                action, unknown=not rejected, unusable_response=received_response,
+            )
             with self._state_lock:
                 # Record the result for the broadcaster that sent the POST,
                 # regardless of which account is visible when it finishes.
@@ -304,7 +322,7 @@ class AdsService:
                     not rejected or isinstance(error, AdWriteRejected) and error.status == 429
                 ):
                     state._safety.commercial_uncertain_stream = stream_session
-                self._invalidate_write_schedule(state, now)
+                self._invalidate_write_schedule(state)
             if rejected:
                 raise
             raise ValueError(failure.message) from error
@@ -327,19 +345,16 @@ class AdsService:
                 if state.manual_retry_until is not None and state.manual_retry_until > current:
                     raise ValueError(f"Another commercial can run in {remaining} seconds.")
                 stream_session = state.stream_session
-            result = self._perform_write(
+            result, deadline = self._perform_write(
                 state, "commercial",
                 lambda: self.twitch.run_commercial(duration, expected_broadcaster_id=state.broadcaster_id),
-                _valid_commercial_result, now=now, stream_session=stream_session,
+                lambda value: _parse_commercial_deadline(value, now),
+                stream_session=stream_session,
             )
-            retry_after = _nonnegative_int(result.get("retry_after"))
-            completed = _aware(now or datetime.now(timezone.utc))
             with self._state_lock:
                 # The POST confirms a cooldown, not an automatic ad schedule.
-                state._safety.manual_retry_until = (
-                    completed + timedelta(seconds=retry_after) if retry_after else None
-                )
-                self._invalidate_write_schedule(state, completed)
+                state._safety.manual_retry_until = deadline
+                self._invalidate_write_schedule(state)
             return result
 
     def snooze(self, *, now: datetime | None = None, expected_state: AdsState | None = None) -> dict:
@@ -353,17 +368,17 @@ class AdsService:
                 if not state.snooze_count:
                     raise ValueError("No snoozes remaining.")
                 revision = self.schedule_revision
-            result = self._perform_write(
+            result, schedule = self._perform_write(
                 state, "snooze",
                 lambda: self.twitch.snooze_next_ad(expected_broadcaster_id=state.broadcaster_id),
-                _valid_snooze_schedule, now=now,
+                lambda value: _parse_schedule(value, now),
             )
             with self._state_lock:
                 if self.state is state and self.schedule_revision == revision:
                     self.schedule_revision += 1
-                    self._apply_schedule(result, now=now, error="")
+                    self._apply_schedule(schedule, error="")
                 else:
-                    self._invalidate_write_schedule(state, now)
+                    self._invalidate_write_schedule(state)
             return result
 
     def snooze_next_ad(self) -> dict:
@@ -495,25 +510,64 @@ def _timestamp(value: object) -> datetime | None:
         return None
 
 
-def _valid_snooze_schedule(value: object) -> bool:
+def _parse_schedule(value: object, now: datetime | None) -> _AdSchedule:
     if not isinstance(value, Mapping):
-        return False
-    count = value.get("snooze_count")
-    if type(count) is not int or count < 0:
-        return False
-    next_at = value.get("next_ad_at")
-    return _zero_timestamp(next_at) or _timestamp(next_at) is not None
+        raise ValueError("Invalid Twitch ad schedule.")
+    current = _aware(now or datetime.now(timezone.utc))
+    return _AdSchedule(
+        read_at=current,
+        present=frozenset(value),
+        next_at=_schedule_timestamp(value.get("next_ad_at"), "next_ad_at"),
+        snooze_count=_response_integer(value.get("snooze_count"), "snooze_count"),
+        duration=_response_integer(value["duration"], "duration") if "duration" in value else None,
+        last_at=_schedule_timestamp(value["last_ad_at"], "last_ad_at") if "last_ad_at" in value else None,
+        snooze_refresh_at=(
+            _schedule_timestamp(value["snooze_refresh_at"], "snooze_refresh_at")
+            if "snooze_refresh_at" in value else None
+        ),
+        preroll_free_until=(
+            _deadline_after(current, value["preroll_free_time"], "preroll_free_time")
+            if "preroll_free_time" in value else None
+        ),
+    )
 
 
 def _zero_timestamp(value: object) -> bool:
     return (type(value) is int and value == 0) or value == "0"
 
 
-def _valid_commercial_result(value: object) -> bool:
+def _schedule_timestamp(value: object, field_name: str) -> datetime | None:
+    if _zero_timestamp(value):
+        return None
+    normalized = _timestamp(value)
+    if normalized is None:
+        raise ValueError(f"Invalid Twitch ad timestamp: {field_name}.")
+    return normalized
+
+
+def _response_integer(value: object, field_name: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"Invalid Twitch ad field: {field_name}.")
+    return value
+
+
+def _deadline_after(current: datetime, value: object, field_name: str) -> datetime | None:
+    seconds = _response_integer(value, field_name)
+    remaining = _MAX_UTC - current
+    if seconds > remaining.days * 86_400 + remaining.seconds:
+        raise ValueError(f"Twitch ad field is out of range: {field_name}.")
+    return current + timedelta(seconds=seconds) if seconds else None
+
+
+def _parse_commercial_deadline(value: object, now: datetime | None) -> datetime | None:
     if not isinstance(value, Mapping):
-        return False
-    retry_after = value.get("retry_after")
-    return type(retry_after) is int and retry_after >= 0
+        raise ValueError("Invalid Twitch commercial response.")
+    if "length" in value:
+        _response_integer(value["length"], "length")
+    if "message" in value and not isinstance(value["message"], str):
+        raise ValueError("Invalid Twitch commercial message.")
+    current = _aware(now or datetime.now(timezone.utc))
+    return _deadline_after(current, value.get("retry_after"), "retry_after")
 
 
 def _aware(value: datetime) -> datetime:
