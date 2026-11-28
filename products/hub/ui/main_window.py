@@ -862,7 +862,6 @@ class MainWindow(QMainWindow):
         self._ads_workers: set[AdsActionWorker] = set()
         self.ads_action_in_flight = False
         self._ads_action_state = None
-        self._ads_broadcaster_id = ""
         self.channel_snapshot_request_id = 0
         self._snapshot_ads_revision = self.ads_service.schedule_revision
         self._snapshot_ads_identity = None
@@ -4229,12 +4228,10 @@ class MainWindow(QMainWindow):
             self._apply_stream_live_state(None)
         elif (
             signed_in and isinstance(token_user_id, str)
-            and token_user_id and token_user_id != self._ads_broadcaster_id
+            and token_user_id and token_user_id != self.ads_service.state.broadcaster_id
         ):
-            if self._ads_broadcaster_id:
-                self._apply_stream_live_state(None)
-                self.ads_service.reset()
-            self._ads_broadcaster_id = token_user_id
+            self._apply_stream_live_state(None)
+            self.ads_service.select_broadcaster(token_user_id)
         missing_scopes = (
             self.twitch_auth.missing_scopes(set(TWITCH_SCOPES))
             if signed_in
@@ -6010,12 +6007,14 @@ class MainWindow(QMainWindow):
     def handle_twitch_activity(self, twitch_event: TwitchEvent) -> None:
         if self._shutting_down:
             return
+        broadcaster_id = self.ads_service.state.broadcaster_id
+        current_ads_broadcaster = not broadcaster_id or (
+            twitch_event.broadcaster_user_id == broadcaster_id
+            and getattr(self.twitch_auth.token, "user_id", None) == broadcaster_id
+        )
         if twitch_event.subscription_type == "channel.ad_break.begin":
             event_payload = twitch_event.payload.get("event", {})
-            if isinstance(event_payload, dict) and (
-                not self._ads_broadcaster_id
-                or twitch_event.broadcaster_user_id == self._ads_broadcaster_id
-            ):
+            if isinstance(event_payload, dict) and current_ads_broadcaster:
                 self._publish_ads_event(
                     self.ads_service.observe_ad_break(
                         event_payload,
@@ -6023,7 +6022,7 @@ class MainWindow(QMainWindow):
                     )
                 )
         self.twitch_module.observe_activity(twitch_event)
-        if twitch_event.subscription_type in {
+        if current_ads_broadcaster and twitch_event.subscription_type in {
             "stream.online",
             "stream.offline",
         }:
@@ -7637,8 +7636,10 @@ class MainWindow(QMainWindow):
     ) -> None:
         if self._shutting_down or result.request_id != self.channel_snapshot_request_id:
             return
-        self.last_channel_snapshot = result
         self.channel_snapshot_in_flight = False
+        if self._snapshot_ads_identity is not None and not self._snapshot_ad_identity_is_current():
+            return
+        self.last_channel_snapshot = result
         snapshot = result.snapshot
         self.twitch_module.update_channel_snapshot(snapshot)
         self.variable_registry.notify_changed(
@@ -7757,9 +7758,11 @@ class MainWindow(QMainWindow):
         if self._snapshot_ads_identity is None:
             return self.ads_service.state.write_failure is None
         broadcaster_id, token = self._snapshot_ads_identity
+        owner = self.ads_service.state.broadcaster_id
         return (
             token is self.twitch_auth.token
             and broadcaster_id == self.twitch_service.broadcaster_user_id
+            and (not owner or broadcaster_id == owner == getattr(token, "user_id", None))
         )
 
     def _stream_uptime_text(self, now: datetime | None = None) -> str:
@@ -7894,8 +7897,12 @@ class MainWindow(QMainWindow):
         )
         can_run_ads = "channel:edit:commercial" in scopes
         pending = self.ads_action_in_flight or self.ads_service.write_pending
+        changing_broadcaster = bool(
+            state.broadcaster_id and getattr(token, "user_id", None) != state.broadcaster_id
+        )
         write_blocker = (
             "Waiting for Twitch to respond." if pending
+            else "Waiting for the Twitch broadcaster to reconnect." if changing_broadcaster
             else state.write_failure.message if state.write_failure
             else ""
         )
@@ -8635,6 +8642,8 @@ class MainWindow(QMainWindow):
         if self._shutting_down or request_id != self.channel_snapshot_request_id:
             return
         self.channel_snapshot_in_flight = False
+        if self._snapshot_ads_identity is not None and not self._snapshot_ad_identity_is_current():
+            return
         if not self.ads_action_in_flight and self._snapshot_ad_identity_is_current():
             self._apply_ad_schedule(
                 None, error=redact_secret_text(message),
@@ -8806,7 +8815,10 @@ class MainWindow(QMainWindow):
                     source="SETTINGS",
                 )
         service = self.ads_service
-        self._start_ads_action("commercial", lambda: service.run_commercial(duration))
+        state = service.state
+        self._start_ads_action(
+            "commercial", lambda: service.run_commercial(duration, expected_state=state)
+        )
 
     @Slot()
     def _ad_duration_changed(self) -> None:
@@ -8827,7 +8839,9 @@ class MainWindow(QMainWindow):
         self._update_ad_control_state()
         if self._shutting_down or not self.snooze_ad_button.isEnabled():
             return
-        self._start_ads_action("snooze", self.ads_service.snooze)
+        service = self.ads_service
+        state = service.state
+        self._start_ads_action("snooze", lambda: service.snooze(expected_state=state))
 
     def _start_ads_action(self, action: str, operation) -> None:
         if self._shutting_down or self.ads_action_in_flight:

@@ -155,6 +155,51 @@ uninterrupted run passed 1,731 tests and 461 subtests with no failures,
 errors, skips, or native exits; the historical Qt access violation did not
 recur. Python compilation and `git diff --check` passed.
 
+Final merge review on `8438368` exposed an A → B → A bypass: different
+credentials replaced the entire ad state. Returning to A in its original
+stream discarded a still-unresolved commercial cooldown and allowed a second
+write to mocked Helix. The new regression failed both A → B → A and
+A → B → C → B → A on that commit.
+Separate probes on that source also reproduced obsolete-token snapshots and
+foreign broadcaster stream notifications overwriting the active stream ID.
+
+`AdsService` now retains unresolved write state and the confirmed commercial
+deadline in memory by stable Twitch broadcaster ID. Account switching creates
+a fresh presentation, never a cached schedule. The originating broadcaster
+owns a write's late success, rejection, or timeout even if a different account
+is visible. Queued work cannot retarget a different account. Schedule callbacks
+must match the current request, broadcaster and token; old-token reads and
+foreign lifecycle events cannot change the current stream used for ad recovery.
+The corrected package awaits acceptance and integration; no live writes were made.
+
+Lifecycle audit:
+
+- Startup creates the process-local store. Account restoration/switching
+  selects a fresh view over the broadcaster's existing safety record. Token
+  renewal, sign-out, reauthorization, navigation and reconnect do not erase it.
+- Offline and unknown-stream transitions invalidate presentation and old reads
+  without proving a new stream. Current EventSub starts and estimated endings
+  update active-ad presentation; neither clears unresolved writes or cooldowns.
+- The shared pending lock releases on terminal completion. A failed write
+  still needs a valid new current-account read to clear the shared failure.
+  A commercial lockout needs a different confirmed live stream with a fresh
+  valid schedule reporting no prior ad. A known `retry_after` expires at its
+  actual deadline; it is never replaced by schedule estimates.
+- Shutdown prevents queued writes and ignores UI completion. Process exit
+  loses the records. This is a material remaining limitation: restart can
+  reopen a control despite an earlier unknown write or unexpired local
+  cooldown. Restart is not reconciliation; check Twitch before retrying.
+  Cross-restart protection is a separate design decision, not implemented here.
+
+Per-broadcaster validation passed 289 focused tests and 131 subtests. The
+single-process full suite passed 1,736 tests and 471 subtests without failures,
+errors, skips, or native exits. The lifecycle matrix includes late success,
+rejection and uncertainty for either write, independent writes on another
+broadcaster, 45-second cooldown retention, stream identity and stale-read
+checks, plus the existing Run Ads and Snooze callback-order regressions. An
+offscreen probe also verified token rotation, reauthorization, and auth error
+recovery. Compilation and `git diff --check` passed.
+
 **Counters UI lifecycle correction — implemented, offline accepted, and merged.**
 The November 25 local fault log and support-bundle copy show a GUI-thread
 access violation in Counters refresh during channel snapshot application.

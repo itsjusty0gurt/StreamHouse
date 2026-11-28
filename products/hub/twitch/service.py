@@ -748,23 +748,31 @@ class TwitchService:
             token,
         )
 
-    def run_commercial(self, length: int) -> dict:
+    def run_commercial(
+        self, length: int, *, expected_broadcaster_id: str | None = None
+    ) -> dict:
         broadcaster_id, token = self._ads_credentials(
-            "channel:edit:commercial"
+            "channel:edit:commercial", expected_broadcaster_id
         )
         return self.helix.start_commercial(
             broadcaster_id, min(max(int(length), 30), 180), token
         )
 
-    def snooze_next_ad(self) -> dict:
-        broadcaster_id, token = self._ads_credentials("channel:manage:ads")
+    def snooze_next_ad(self, *, expected_broadcaster_id: str | None = None) -> dict:
+        broadcaster_id, token = self._ads_credentials(
+            "channel:manage:ads", expected_broadcaster_id
+        )
         return self.helix.snooze_ad(broadcaster_id, token)
 
-    def _ads_credentials(self, required_scope: str):
+    def _ads_credentials(self, required_scope: str, expected_broadcaster_id: str | None):
         try:
             broadcaster_id, token = self._broadcaster_credentials(required_scope)
         except ValueError as error:
             raise AdWriteRejected(str(error)) from error
+        if expected_broadcaster_id is not None and (
+            broadcaster_id != expected_broadcaster_id or token.user_id != expected_broadcaster_id
+        ):
+            raise AdWriteRejected("Twitch broadcaster changed before the ad request.")
         if isinstance(token.user_id, str) and token.user_id and token.user_id != broadcaster_id:
             raise AdWriteRejected(
                 "Twitch broadcaster identity is changing. Wait for Twitch to reconnect."

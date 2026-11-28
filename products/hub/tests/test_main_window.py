@@ -6317,6 +6317,24 @@ class MainWindowTests(unittest.TestCase):
                 if not is_live:
                     self.assertEqual(self.window.ad_preroll_label.text(), "Preroll-free: —")
 
+    def test_late_eventsub_stream_notifications_cannot_change_ad_broadcaster_stream(self) -> None:
+        window = self.window
+        window.ads_service.select_broadcaster("42")
+        window.twitch_auth.token = Mock(user_id="42", scopes=["channel:read:ads"])
+        window._apply_stream_live_state({"id": "current-live"})
+        window.refresh_channel_snapshot = Mock()
+        for kind in ("stream.online", "stream.offline"):
+            with self.subTest(kind=kind):
+                window.handle_twitch_activity(TwitchEvent(
+                    subscription_type=kind, version="1", received_at=datetime.now(timezone.utc),
+                    message_id=kind, broadcaster_user_id="43", broadcaster_user_login="other",
+                    broadcaster_user_name="Other", transport=TwitchEventTransport.WEBSOCKET,
+                    payload={"event": {"id": "previous-broadcaster-live"}},
+                ))
+                self.assertTrue(window.stream_is_live)
+                self.assertEqual(window.ads_service.state.stream_session, "current-live")
+        window.refresh_channel_snapshot.assert_not_called()
+
     def test_stream_session_duration_uses_hours_and_minutes(self) -> None:
         self.session_store.sessions = [
             StreamSession(
@@ -6330,8 +6348,9 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.session_table.item(0, 1).text(), "2h:07m")
 
     def test_running_ad_remembers_duration_and_applies_retry_cooldown(self) -> None:
+        self.window.ads_service.select_broadcaster("42")
         self.window._apply_stream_live_state({"id": "live-stream"})
-        self.window.twitch_auth.token = Mock(scopes=["channel:edit:commercial"])
+        self.window.twitch_auth.token = Mock(user_id="42", scopes=["channel:edit:commercial"])
         self.window.twitch_service.auth = self.window.twitch_auth
         self.window.twitch_service.broadcaster_user_id = "42"
         self.window.twitch_service.helix.start_commercial = Mock(
@@ -6463,7 +6482,7 @@ class MainWindowTests(unittest.TestCase):
             worker.run()
             window._apply_channel_snapshot(old_result)
             refresh.assert_called_once_with()
-        window.twitch_service.snooze_next_ad.assert_called_once_with()
+        window.twitch_service.snooze_next_ad.assert_called_once_with(expected_broadcaster_id="")
         self.assertEqual(window.ads_service.state.next_at, new_time)
         self.assertEqual(window.ads_service.state.snooze_count, 1)
         self.assertTrue(window.snooze_ad_button.isEnabled())
@@ -6615,6 +6634,56 @@ class MainWindowTests(unittest.TestCase):
             refresh.assert_not_called()
             self.assertFalse(window.ads_action_in_flight)
 
+    def test_run_ads_cannot_repeat_an_uncertain_write_after_returning_to_broadcaster(self) -> None:
+        window = self.window
+        window.twitch_service.auth = window.twitch_auth
+        scopes = ["channel:read:ads", "channel:manage:ads", "channel:edit:commercial"]
+        schedule = {
+            "next_ad_at": int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp()),
+            "snooze_count": 2, "last_ad_at": 0,
+        }
+
+        def deliver_schedule(account: str) -> None:
+            window._apply_channel_snapshot(ChannelSnapshotResult(
+                window.channel_snapshot_request_id,
+                {"stream": {"id": f"same-live-{account}"}, "ad_schedule": schedule},
+            ))
+
+        def select(account: str) -> None:
+            window.twitch_auth.token = Mock(user_id=account, scopes=scopes)
+            window.twitch_service.broadcaster_user_id = account
+            window.handle_twitch_auth_changed(TwitchAuthState.SIGNED_IN, account)
+            window.refresh_channel_snapshot()
+            deliver_schedule(account)
+
+        with (
+            patch.object(window.ads_thread_pool, "start") as work,
+            patch.object(window.channel_snapshot_thread_pool, "start"),
+            patch.object(window.twitch_module, "reconcile_broadcaster_auth", return_value=False),
+            patch.object(window.twitch_service.helix, "start_commercial", side_effect=TimeoutError()) as post,
+        ):
+            select("42")
+            window.run_ad_button.click()
+            work.call_args.args[0].run()
+            deliver_schedule("42")
+            self.assertFalse(window.run_ad_button.isEnabled())
+            for route in (("43", "42"), ("43", "44", "43", "42")):
+                with self.subTest(route=route):
+                    for account in route:
+                        select(account)
+                        self.assertEqual(window.run_ad_button.isEnabled(), account != "42")
+                    self.assertEqual(window.ads_service.state.stream_session, "same-live-42")
+                    window.show_dashboard()
+                    window.show_live()
+                    window.show_twitch()
+                    window.show_live()
+                    self.assertFalse(window.run_ad_button.isEnabled())
+                    window.run_commercial()
+                    with self.assertRaisesRegex(ValueError, "cooldown is unknown"):
+                        window.ads_service.run_commercial(60)
+                    work.assert_called_once()
+                    post.assert_called_once()
+
     def test_ad_writes_keep_uncertainty_across_disconnect_and_same_account_sign_in(self) -> None:
         window = self.window
         scopes = ["channel:read:ads", "channel:manage:ads", "channel:edit:commercial"]
@@ -6635,7 +6704,7 @@ class MainWindowTests(unittest.TestCase):
                 schedule = {"next_ad_at": next_ad, "snooze_count": 2, "last_ad_at": 0}
                 window._apply_ad_schedule(schedule)
 
-                def disconnect_during_write(*_args):
+                def disconnect_during_write(*_args, **_kwargs):
                     window.handle_twitch_status_changed(TwitchConnectionState.DISCONNECTED, "test")
                     raise TimeoutError()
 
@@ -6746,8 +6815,9 @@ class MainWindowTests(unittest.TestCase):
             window.twitch_auth.token = Mock(user_id="42", scopes=scopes)
             window.handle_twitch_status_changed(TwitchConnectionState.CONNECTED, "test")
             window._apply_channel_snapshot(ChannelSnapshotResult(
-                old_id, {"stream": stream, "ad_schedule": schedule}
+                old_id, {"stream": {"id": "late-token-stream"}, "ad_schedule": schedule}
             ))
+            self.assertEqual(window.ads_service.state.stream_session, "test")
             self.assertTrue(window.ads_service.state.write_failure.unknown)
 
             for invalid, warning in (
@@ -6869,7 +6939,7 @@ class MainWindowTests(unittest.TestCase):
                     if transition == "shutdown":
                         window.close()
                     else:
-                        window.ads_service.reset()
+                        window.ads_service.select_broadcaster("new-broadcaster")
                     return {"next_ad_at": 1796000000}
 
                 with patch.object(window.ads_thread_pool, "start") as start:

@@ -794,7 +794,13 @@ class TwitchServiceTests(unittest.TestCase):
         helix.start_commercial.assert_not_called()
         helix.snooze_ad.assert_not_called()
         service.broadcaster_user_id = "new-broadcaster"
-        service.snooze_next_ad()
+        with self.assertRaisesRegex(ValueError, "broadcaster changed"):
+            service.run_commercial(60, expected_broadcaster_id="old-broadcaster")
+        with self.assertRaisesRegex(ValueError, "broadcaster changed"):
+            service.snooze_next_ad(expected_broadcaster_id="old-broadcaster")
+        helix.start_commercial.assert_not_called()
+        helix.snooze_ad.assert_not_called()
+        service.snooze_next_ad(expected_broadcaster_id="new-broadcaster")
         helix.snooze_ad.assert_called_once_with("new-broadcaster", token)
 
     def test_get_user_clips_resolves_target_instead_of_using_broadcaster(self) -> None:

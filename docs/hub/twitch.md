@@ -357,8 +357,13 @@ Run Ads in that stream, even if a refreshed schedule reports no ad yet.
 Without a confirmed cooldown, Hub waits for a different confirmed live stream
 whose valid schedule reports no prior ad. Use Twitch Creator Dashboard to
 check the current state. Hub preserves a known `retry_after` and never guesses
-or shortens it from schedule data. This safeguard is in memory; do not restart
-Hub as a way of retrying an unconfirmed request.
+or shortens it from schedule data. Each stable broadcaster ID has its own
+in-memory write restrictions and cooldown across account switches, token
+renewal, and reconnect. Hub reloads the displayed schedule rather than
+restoring it from another view. A late write result affects only the account
+that sent it. Restarting Hub loses this history; it is not evidence that an
+unconfirmed write failed. Check Twitch before retrying. These safeguards
+were tested with mocked requests; authenticated live behavior remains unverified.
 
 Stream online/offline EventSub notifications update stream status and Ads
 controls immediately, then request a fresh snapshot. A snapshot requested

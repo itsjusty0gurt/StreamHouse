@@ -16,11 +16,11 @@ class FakeTwitchAdsClient:
         self.snooze_result: dict[str, object] = {}
         self.snooze_error: Exception | None = None
 
-    def run_commercial(self, length: int) -> dict:
+    def run_commercial(self, length: int, *, expected_broadcaster_id: str) -> dict:
         self.commercial_calls.append(length)
         return {"length": length, "retry_after": 45, "message": "Started"}
 
-    def snooze_next_ad(self) -> dict:
+    def snooze_next_ad(self, *, expected_broadcaster_id: str) -> dict:
         if self.snooze_error is not None:
             raise self.snooze_error
         return dict(self.snooze_result)
@@ -176,7 +176,7 @@ class AdsServiceTests(unittest.TestCase):
                 self.service.set_channel_live(True)
                 self.service.apply_schedule(self.schedule(), now=self.now)
 
-                def pending(*_args) -> dict:
+                def pending(*_args, **_kwargs) -> dict:
                     self.assertTrue(self.service.write_pending)
                     self.assertFalse(self.service.apply_schedule(None, error="refresh failed"))
                     for another in (self.service.snooze, lambda: self.service.run_commercial(60)):
@@ -192,7 +192,7 @@ class AdsServiceTests(unittest.TestCase):
                 else:
                     self.client.run_commercial = Mock(side_effect=pending)
                     self.service.run_commercial(60, now=self.now)
-                    self.client.run_commercial.assert_called_once_with(60)
+                    self.client.run_commercial.assert_called_once_with(60, expected_broadcaster_id="")
                 self.assertFalse(self.service.write_pending)
 
     def test_offline_state_has_no_schedule_warnings(self) -> None:
@@ -213,8 +213,8 @@ class AdsServiceTests(unittest.TestCase):
 
     def test_account_reset_drops_a_pending_snooze_response(self) -> None:
         self.service.apply_schedule(self.schedule(), now=self.now)
-        def snooze() -> dict:
-            self.service.reset()
+        def snooze(**_kwargs) -> dict:
+            self.service.select_broadcaster("new-broadcaster")
             return self.schedule()
 
         self.client.snooze_next_ad = Mock(side_effect=snooze)
@@ -249,7 +249,7 @@ class AdsServiceTests(unittest.TestCase):
         self.service.apply_schedule(self.schedule(), now=self.now)
         revision = self.service.schedule_revision
 
-        def lose_response_during_ad() -> dict:
+        def lose_response_during_ad(**_kwargs) -> dict:
             self.service.observe_ad_break(
                 {"started_at": self.now.isoformat(), "duration_seconds": 60},
                 received_at=self.now,
@@ -365,7 +365,7 @@ class AdsServiceTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Commercial cooldown is unknown"):
                         service.run_commercial(60, now=self.now + timedelta(seconds=600))
                 self.assertIsNone(service.state.manual_retry_until)
-                client.run_commercial.assert_called_once_with(60)
+                client.run_commercial.assert_called_once_with(60, expected_broadcaster_id="")
                 service.set_channel_live(True, session="new")
                 self.assertTrue(service.apply_schedule(old, expected_revision=service.schedule_revision))
                 self.assertFalse(service.state.commercial_cooldown_unknown)
@@ -381,6 +381,125 @@ class AdsServiceTests(unittest.TestCase):
         self.assertEqual(registry.resolve("ads.snooze_count").value, 2)
         self.assertFalse(registry.resolve("ads.in_progress").value)
         self.assertIsNone(registry.resolve("ads.duration").value)
+
+    def test_late_write_stays_with_sender_across_broadcaster_switches(self) -> None:
+        for action in ("commercial", "snooze"):
+            for outcome in ("success", "unknown", "rejected"):
+                with self.subTest(action=action, outcome=outcome):
+                    client = FakeTwitchAdsClient()
+                    ads = AdsService(client)
+                    a_schedule = {**self.schedule(), "last_ad_at": 0}
+                    b_schedule = {**self.schedule(seconds=900), "last_ad_at": 0}
+                    self.assertTrue(ads.select_broadcaster("42"))
+                    ads.set_channel_live(True, session="stream-a")
+                    ads.apply_schedule(a_schedule, now=self.now)
+                    original_revision = ads.schedule_revision
+                    def finish_after_switch(*_args, expected_broadcaster_id: str) -> dict:
+                        self.assertEqual(expected_broadcaster_id, "42")
+                        for broadcaster in ("43", "44", "43"):
+                            ads.select_broadcaster(broadcaster)
+                            ads.set_channel_live(True, session=f"stream-{broadcaster}")
+                            self.assertFalse(ads.apply_schedule(b_schedule, now=self.now))
+                            for competing in (ads.snooze, lambda: ads.run_commercial(60)):
+                                with self.assertRaisesRegex(ValueError, "already in progress"):
+                                    competing()
+                        if outcome == "unknown":
+                            raise TimeoutError("response lost")
+                        if outcome == "rejected":
+                            raise AdWriteRejected("Twitch rejected (HTTP 429)", status=429)
+                        return {"retry_after": 45} if action == "commercial" else a_schedule
+
+                    post = Mock(side_effect=finish_after_switch)
+                    if action == "commercial":
+                        client.run_commercial = post
+                        write = lambda: ads.run_commercial(60, now=self.now)
+                    else:
+                        client.snooze_next_ad = post
+                        write = lambda: ads.snooze(now=self.now)
+
+                    if outcome == "success":
+                        write()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "outcome unknown|HTTP 429"):
+                            write()
+                    self.assertEqual(ads.state.broadcaster_id, "43")
+                    self.assertIsNone(ads.state.write_failure)
+                    self.assertIsNone(ads.state.manual_retry_until)
+                    self.assertFalse(ads.state.commercial_cooldown_unknown)
+                    # B can make an independent successful write. Its deadline
+                    # must never replace the originating account's restrictions.
+                    client.run_commercial = Mock(return_value={"retry_after": 90})
+                    ads.apply_schedule(b_schedule, now=self.now)
+                    ads.run_commercial(60, now=self.now)
+                    client.run_commercial.assert_called_once_with(60, expected_broadcaster_id="43")
+
+                    self.assertTrue(ads.select_broadcaster("42"))
+                    self.assertFalse(ads.state.channel_live)
+                    self.assertFalse(ads.state.schedule_available)
+                    self.assertIsNone(ads.state.next_at)
+                    ads.set_channel_live(True, session="stream-a")
+                    self.assertFalse(ads.apply_schedule(a_schedule, expected_revision=original_revision))
+                    if outcome != "success":
+                        issue = ads.state.write_failure
+                        self.assertEqual((issue.action, issue.unknown), (action, outcome == "unknown"))
+                        with self.assertRaisesRegex(ValueError, "unknown|fresh ad schedule"):
+                            ads.run_commercial(60, now=self.now)
+                    self.assertTrue(ads.apply_schedule(
+                        a_schedule, now=self.now, expected_revision=ads.schedule_revision,
+                    ))
+                    self.assertIsNone(ads.state.write_failure)
+                    if outcome == "success" and action == "commercial":
+                        self.assertEqual(ads.state.values(self.now)["manual_retry_after"], 45)
+                        with self.assertRaisesRegex(ValueError, "45 seconds"):
+                            ads.run_commercial(60, now=self.now)
+                    elif outcome != "success" and action == "commercial":
+                        ads.set_channel_live(False)
+                        ads.set_channel_live(True)  # reconnect did not identify a different stream
+                        ads.apply_schedule(a_schedule, now=self.now, expected_revision=ads.schedule_revision)
+                        with self.assertRaisesRegex(ValueError, "cooldown is unknown"):
+                            ads.run_commercial(60, now=self.now)
+                        ads.set_channel_live(True, session="next-stream-a")
+                        ads.apply_schedule(a_schedule, now=self.now, expected_revision=ads.schedule_revision)
+                        self.assertFalse(ads.state.commercial_cooldown_unknown)
+                    else:
+                        self.assertIsNone(ads.state.manual_retry_until)
+                        self.assertFalse(ads.state.commercial_cooldown_unknown)
+                    post.assert_called_once()
+
+    def test_write_finishing_after_switch_away_and_back_invalidates_returning_view(self) -> None:
+        self.service.select_broadcaster("42")
+        self.service.set_channel_live(True, session="stream-a")
+        self.service.apply_schedule(self.schedule(), now=self.now)
+        view = self.service.state
+
+        def timeout_after_return(*_args, **_kwargs) -> dict:
+            self.service.select_broadcaster("43")
+            self.service.select_broadcaster("42")
+            self.service.set_channel_live(True, session="stream-a")
+            self.assertIsNot(view, self.service.state)
+            raise TimeoutError()
+
+        self.client.run_commercial = Mock(side_effect=timeout_after_return)
+        with self.assertRaisesRegex(ValueError, "outcome unknown"):
+            self.service.run_commercial(60, now=self.now)
+        self.assertFalse(self.service.state.schedule_available)
+        self.assertTrue(self.service.state.commercial_cooldown_unknown)
+        self.assertTrue(self.service.state.write_failure.unknown)
+
+    def test_queued_write_cannot_use_old_view_even_when_owner_is_selected_again(self) -> None:
+        self.service.select_broadcaster("42")
+        old_view = self.service.state
+        self.service.select_broadcaster("43")
+        self.service.select_broadcaster("42")
+        self.service.set_channel_live(True, session="stream-a")
+        self.service.apply_schedule(self.schedule(), now=self.now)
+        self.client.run_commercial = Mock()
+        self.client.snooze_next_ad = Mock()
+        for write in (self.service.snooze, lambda **kw: self.service.run_commercial(60, **kw)):
+            with self.assertRaisesRegex(AdWriteRejected, "broadcaster changed"):
+                write(expected_state=old_view, now=self.now)
+        self.client.run_commercial.assert_not_called()
+        self.client.snooze_next_ad.assert_not_called()
 
 
 if __name__ == "__main__":

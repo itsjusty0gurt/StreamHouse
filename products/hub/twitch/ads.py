@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from threading import Lock
@@ -42,8 +42,8 @@ class AdWriteFailure:
 
 
 class TwitchAdsClient(Protocol):
-    def run_commercial(self, length: int) -> dict: ...
-    def snooze_next_ad(self) -> dict: ...
+    def run_commercial(self, length: int, *, expected_broadcaster_id: str) -> dict: ...
+    def snooze_next_ad(self, *, expected_broadcaster_id: str) -> dict: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +53,18 @@ class AdsDomainEvent:
 
 
 @dataclass(slots=True)
+class AdWriteSafety:
+    """Per-broadcaster, process-lifetime state. Never holds tokens or schedules."""
+
+    write_failure: AdWriteFailure | None = None
+    commercial_uncertain_stream: str | None = None
+    manual_retry_until: datetime | None = None
+
+
+@dataclass(slots=True)
 class AdsState:
+    broadcaster_id: str = ""
+    _safety: AdWriteSafety = field(default_factory=AdWriteSafety)
     channel_live: bool = False
     stream_session: str = ""
     schedule_available: bool = False
@@ -64,9 +75,6 @@ class AdsState:
     preroll_free_until: datetime | None = None
     snooze_count: int = 0
     snooze_refresh_at: datetime | None = None
-    write_failure: AdWriteFailure | None = None
-    commercial_uncertain_stream: str | None = None
-    manual_retry_until: datetime | None = None
     in_progress: bool = False
     started_at: datetime | None = None
     ends_at: datetime | None = None
@@ -76,8 +84,16 @@ class AdsState:
     requester_name: str = ""
 
     @property
+    def write_failure(self) -> AdWriteFailure | None:
+        return self._safety.write_failure
+
+    @property
+    def manual_retry_until(self) -> datetime | None:
+        return self._safety.manual_retry_until
+
+    @property
     def commercial_cooldown_unknown(self) -> bool:
-        return self.commercial_uncertain_stream is not None
+        return self._safety.commercial_uncertain_stream is not None
 
     def values(self, now: datetime | None = None) -> dict[str, object]:
         current = _aware(now or datetime.now(timezone.utc))
@@ -107,6 +123,7 @@ class AdsService:
     def __init__(self, twitch: TwitchAdsClient) -> None:
         self.twitch = twitch
         self.state = AdsState()
+        self._broadcaster_safety: dict[str, AdWriteSafety] = {}
         self._action_lock = Lock()
         self._state_lock = Lock()
         self.schedule_revision = 0
@@ -131,14 +148,18 @@ class AdsService:
                 self.state.stream_session = session
             self.state.channel_live = bool(live)
 
-    def reset(self) -> None:
-        """Drop a retired broadcaster's state without waiting for its requests."""
+    def select_broadcaster(self, broadcaster_id: str) -> bool:
+        """Switch presentation, retaining only each owner's write restrictions."""
         with self._state_lock:
-            self.state = AdsState()
+            if not broadcaster_id or broadcaster_id == self.state.broadcaster_id:
+                return False
+            safety = self._broadcaster_safety.setdefault(broadcaster_id, AdWriteSafety())
+            self.state = AdsState(broadcaster_id=broadcaster_id, _safety=safety)
             self.schedule_revision += 1
             self._schedule_key = ""
             self._fired_warnings.clear()
             self._previous_next_remaining = None
+            return True
 
     def apply_schedule(
         self,
@@ -154,20 +175,21 @@ class AdsService:
             ):
                 return False
             valid = not error and _valid_snooze_schedule(value)
-            if self.state.write_failure:
+            safety = self.state._safety
+            if safety.write_failure:
                 if (
                     expected_revision is None
                     or not self.state.channel_live
                     or not valid
                 ):
                     return False
-                self.state.write_failure = None
+                safety.write_failure = None
             if (
                 expected_revision is not None
                 and self.state.channel_live
-                and self.state.commercial_uncertain_stream
+                and safety.commercial_uncertain_stream
                 and self.state.stream_session
-                and self.state.stream_session != self.state.commercial_uncertain_stream
+                and self.state.stream_session != safety.commercial_uncertain_stream
                 and valid
                 and isinstance(value, Mapping)
                 and _zero_timestamp(value.get("last_ad_at"))
@@ -177,7 +199,7 @@ class AdsService:
                 # A read in the original stream cannot rule out a commercial
                 # still being processed. Require a confirmed different stream
                 # with no recorded ad. Never infer a cooldown from a timestamp.
-                self.state.commercial_uncertain_stream = None
+                safety.commercial_uncertain_stream = None
             self._apply_schedule(value if valid else None, now=now, error=error)
             return True
 
@@ -239,13 +261,22 @@ class AdsService:
     def write_pending(self) -> bool:
         return self._action_lock.locked()
 
-    def _check_write(self, state: AdsState) -> None:
+    def _check_write(self, state: AdsState, expected_state: AdsState | None) -> None:
+        if expected_state is not None and state is not expected_state:
+            raise AdWriteRejected("Twitch broadcaster changed before the ad request.")
         if state.write_failure:
             raise ValueError(state.write_failure.message)
         if not state.channel_live:
             raise ValueError("Twitch has not confirmed that your channel is live.")
         if state.in_progress:
             raise ValueError("A Twitch ad break is already in progress.")
+
+    def _invalidate_write_schedule(self, origin: AdsState, now: datetime | None) -> None:
+        # Even if the user switched away and back during the write, the
+        # original broadcaster's current view needs a newly requested read.
+        if self.state._safety is origin._safety:
+            self.schedule_revision += 1
+            self._apply_schedule(None, now=now, error="")
 
     def _perform_write(
         self,
@@ -266,14 +297,14 @@ class AdsService:
             rejected = isinstance(error, AdWriteRejected)
             failure = AdWriteFailure(action, unknown=not rejected)
             with self._state_lock:
-                if self.state is state:
-                    self.schedule_revision += 1
-                    self._apply_schedule(None, now=now, error="")
-                    state.write_failure = failure
-                    if action == "commercial" and (
-                        not rejected or isinstance(error, AdWriteRejected) and error.status == 429
-                    ):
-                        state.commercial_uncertain_stream = stream_session
+                # Record the result for the broadcaster that sent the POST,
+                # regardless of which account is visible when it finishes.
+                state._safety.write_failure = failure
+                if action == "commercial" and (
+                    not rejected or isinstance(error, AdWriteRejected) and error.status == 429
+                ):
+                    state._safety.commercial_uncertain_stream = stream_session
+                self._invalidate_write_schedule(state, now)
             if rejected:
                 raise
             raise ValueError(failure.message) from error
@@ -283,12 +314,13 @@ class AdsService:
         duration: int,
         *,
         now: datetime | None = None,
+        expected_state: AdsState | None = None,
     ) -> dict:
         with self._ad_action():
             current = _aware(now or datetime.now(timezone.utc))
             with self._state_lock:
                 state = self.state
-                self._check_write(state)
+                self._check_write(state, expected_state)
                 if state.commercial_cooldown_unknown:
                     raise ValueError(COMMERCIAL_COOLDOWN_UNKNOWN)
                 remaining = _remaining(state.manual_retry_until, current)
@@ -296,27 +328,25 @@ class AdsService:
                     raise ValueError(f"Another commercial can run in {remaining} seconds.")
                 stream_session = state.stream_session
             result = self._perform_write(
-                state, "commercial", lambda: self.twitch.run_commercial(duration),
+                state, "commercial",
+                lambda: self.twitch.run_commercial(duration, expected_broadcaster_id=state.broadcaster_id),
                 _valid_commercial_result, now=now, stream_session=stream_session,
             )
             retry_after = _nonnegative_int(result.get("retry_after"))
             completed = _aware(now or datetime.now(timezone.utc))
             with self._state_lock:
-                if self.state is state:
-                    self.schedule_revision += 1
-                    # A commercial response confirms the cooldown, not that
-                    # the pre-write automatic schedule is still actionable.
-                    self._apply_schedule(None, now=completed, error="")
-                    state.manual_retry_until = (
-                        completed + timedelta(seconds=retry_after) if retry_after else None
-                    )
+                # The POST confirms a cooldown, not an automatic ad schedule.
+                state._safety.manual_retry_until = (
+                    completed + timedelta(seconds=retry_after) if retry_after else None
+                )
+                self._invalidate_write_schedule(state, completed)
             return result
 
-    def snooze(self, *, now: datetime | None = None) -> dict:
+    def snooze(self, *, now: datetime | None = None, expected_state: AdsState | None = None) -> dict:
         with self._ad_action():
             with self._state_lock:
                 state = self.state
-                self._check_write(state)
+                self._check_write(state, expected_state)
                 current = _aware(now or datetime.now(timezone.utc))
                 if not state.schedule_available or state.next_at is None or state.next_at <= current:
                     raise ValueError("No upcoming automatic ad is known.")
@@ -324,12 +354,16 @@ class AdsService:
                     raise ValueError("No snoozes remaining.")
                 revision = self.schedule_revision
             result = self._perform_write(
-                state, "snooze", self.twitch.snooze_next_ad, _valid_snooze_schedule, now=now,
+                state, "snooze",
+                lambda: self.twitch.snooze_next_ad(expected_broadcaster_id=state.broadcaster_id),
+                _valid_snooze_schedule, now=now,
             )
             with self._state_lock:
                 if self.state is state and self.schedule_revision == revision:
                     self.schedule_revision += 1
                     self._apply_schedule(result, now=now, error="")
+                else:
+                    self._invalidate_write_schedule(state, now)
             return result
 
     def snooze_next_ad(self) -> dict:
