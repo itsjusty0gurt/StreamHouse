@@ -201,7 +201,7 @@ from products.hub.modules import (
 from products.hub.modules.bootstrap import create_bundled_module_registry
 from products.hub.modules.bundled.twitch import TWITCH_MODULE_ID, TwitchModule
 from products.hub.version import HUB_VERSION
-from products.hub.twitch.ads import AdsDomainEvent, SNOOZE_OUTCOME_UNKNOWN
+from products.hub.twitch.ads import AdsDomainEvent, COMMERCIAL_COOLDOWN_UNKNOWN
 from products.hub.twitch.automation_triggers import TwitchEventTriggerStore
 from products.hub.twitch.models import (
     TwitchChatNotice,
@@ -4223,14 +4223,18 @@ class MainWindow(QMainWindow):
         signed_in = state is TwitchAuthState.SIGNED_IN
         waiting = state is TwitchAuthState.WAITING
         token_user_id = getattr(self.twitch_auth.token, "user_id", "")
-        if state in {TwitchAuthState.SIGNED_OUT, TwitchAuthState.ERROR} or (
+        if state in {TwitchAuthState.SIGNED_OUT, TwitchAuthState.ERROR}:
+            # Loss of transport or auth is not evidence that an ad write
+            # failed. Keep unresolved writes and cooldown for this broadcaster.
+            self._apply_stream_live_state(None)
+        elif (
             signed_in and isinstance(token_user_id, str)
             and token_user_id and token_user_id != self._ads_broadcaster_id
         ):
             if self._ads_broadcaster_id:
                 self._apply_stream_live_state(None)
-            self.ads_service.reset()
-            self._ads_broadcaster_id = token_user_id if signed_in else ""
+                self.ads_service.reset()
+            self._ads_broadcaster_id = token_user_id
         missing_scopes = (
             self.twitch_auth.missing_scopes(set(TWITCH_SCOPES))
             if signed_in
@@ -4540,6 +4544,11 @@ class MainWindow(QMainWindow):
             TwitchConnectionState.ERROR,
         }:
             self.twitch_module.clear_subscription_events()
+            if self.stream_is_live:
+                self.channel_snapshot_request_id += 1
+                self.channel_snapshot_in_flight = False
+                self._apply_stream_live_state(None)
+                self._update_stream_overview_clock()
 
         page_status = state.value
         dashboard_status = state.value
@@ -7717,7 +7726,8 @@ class MainWindow(QMainWindow):
 
     def _apply_stream_live_state(self, stream: object) -> None:
         self.stream_is_live = isinstance(stream, dict)
-        self.ads_service.set_channel_live(self.stream_is_live)
+        session = str(stream.get("id") or "") if isinstance(stream, dict) else ""
+        self.ads_service.set_channel_live(self.stream_is_live, session=session)
         self.stream_live_label.setText("LIVE" if self.stream_is_live else "OFFLINE")
         self.stream_status_card.set_accent(
             "#ff4f64" if self.stream_is_live else "#8c8cff"
@@ -7745,7 +7755,7 @@ class MainWindow(QMainWindow):
 
     def _snapshot_ad_identity_is_current(self) -> bool:
         if self._snapshot_ads_identity is None:
-            return not self.ads_service.state.snooze_unreconciled
+            return self.ads_service.state.write_failure is None
         broadcaster_id, token = self._snapshot_ads_identity
         return (
             token is self.twitch_auth.token
@@ -7774,7 +7784,7 @@ class MainWindow(QMainWindow):
         scopes = set(token.scopes) if token is not None else set()
         can_read_schedule = "channel:read:ads" in scopes
         state = self.ads_service.state
-        snooze_unknown = state.snooze_unreconciled == "unknown"
+        unknown = state.write_failure if state.write_failure and state.write_failure.unknown else None
         preroll = state.values(now)["preroll_free_time"]
         self.ad_preroll_label.setText(
             f"Preroll-free: {self._clock_text(preroll or 0)}"
@@ -7793,7 +7803,7 @@ class MainWindow(QMainWindow):
             )
             self.ad_detail_label.setText(
                 f"{mode} break • {state.duration} sec"
-                + (" • Snooze outcome unknown" if snooze_unknown else "")
+                + (f" • {unknown.message}" if unknown else "")
             )
             self.ad_snooze_status_label.setText(
                 f"Snoozes: {state.snooze_count}"
@@ -7801,11 +7811,11 @@ class MainWindow(QMainWindow):
             )
             self._update_ad_control_state(now)
             return
-        if snooze_unknown:
+        if unknown:
             self.ad_next_label.setText(
                 "Ad schedule unconfirmed" if self.stream_is_live else "Channel offline"
             )
-            self.ad_detail_label.setText(SNOOZE_OUTCOME_UNKNOWN)
+            self.ad_detail_label.setText(unknown.message)
             self.ad_snooze_status_label.setText("Snoozes —")
             self._update_ad_control_state(now)
             return
@@ -7883,15 +7893,22 @@ class MainWindow(QMainWindow):
             or state.manual_retry_until <= current
         )
         can_run_ads = "channel:edit:commercial" in scopes
+        pending = self.ads_action_in_flight or self.ads_service.write_pending
+        write_blocker = (
+            "Waiting for Twitch to respond." if pending
+            else state.write_failure.message if state.write_failure
+            else ""
+        )
         self.run_ad_button.setEnabled(
-            not self.ads_action_in_flight
+            not write_blocker
             and self.stream_is_live
             and can_run_ads
             and not state.in_progress
+            and not state.commercial_cooldown_unknown
             and retry_ready
         )
-        if self.ads_action_in_flight:
-            self.run_ad_button.setToolTip("Waiting for Twitch to respond.")
+        if write_blocker:
+            self.run_ad_button.setToolTip(write_blocker)
         elif state.in_progress:
             self.run_ad_button.setToolTip("An ad break is already running.")
         elif not retry_ready and state.manual_retry_until is not None:
@@ -7902,6 +7919,8 @@ class MainWindow(QMainWindow):
             self.run_ad_button.setToolTip(
                 f"Another commercial can run in {self._clock_text(remaining)}."
             )
+        elif state.commercial_cooldown_unknown:
+            self.run_ad_button.setToolTip(COMMERCIAL_COOLDOWN_UNKNOWN)
         elif not can_run_ads:
             self.run_ad_button.setToolTip(
                 "Reconnect Twitch to grant channel:edit:commercial."
@@ -7913,12 +7932,8 @@ class MainWindow(QMainWindow):
                 "Requires channel:edit:commercial and an eligible live channel."
             )
         snooze_unavailable = ""
-        if self.ads_action_in_flight:
-            snooze_unavailable = "Waiting for Twitch to respond."
-        elif state.snooze_unreconciled == "unknown":
-            snooze_unavailable = SNOOZE_OUTCOME_UNKNOWN
-        elif state.snooze_unreconciled:
-            snooze_unavailable = "Waiting for a fresh ad schedule from Twitch."
+        if write_blocker:
+            snooze_unavailable = write_blocker
         elif "channel:manage:ads" not in scopes:
             snooze_unavailable = "Reconnect Twitch to grant channel:manage:ads."
         elif "channel:read:ads" not in scopes:
@@ -8819,11 +8834,13 @@ class MainWindow(QMainWindow):
             return
         self.ads_action_in_flight = True
         service = self.ads_service
+        auth = self.twitch_auth
+        action_token = auth.token
         action_state = self._ads_action_state = service.state
 
         def run_for_current_account() -> dict:
-            if service.state is not action_state:
-                raise ValueError("Twitch account changed before the ad request.")
+            if service.state is not action_state or auth.token is not action_token:
+                raise ValueError("Twitch authentication changed before the ad request.")
             return operation()
 
         self._update_ad_control_state()
@@ -8866,14 +8883,15 @@ class MainWindow(QMainWindow):
         if not self._finish_ads_action():
             return
         label = "start commercial" if action == "commercial" else "snooze ad"
-        snooze_failure = self.ads_service.state.snooze_unreconciled if action == "snooze" else ""
+        issue = self.ads_service.state.write_failure
+        failure = issue if issue and issue.action == action else None
         message = (
-            SNOOZE_OUTCOME_UNKNOWN if snooze_failure == "unknown"
+            failure.message if failure and failure.unknown
             else f"Could not {label}: {redact_secret_text(error)}"
         )
-        if snooze_failure:
+        if failure:
             # Replace any pre-failure GET with one issued at the new revision.
-            # This refresh is read-only; never replay the Snooze POST.
+            # This refresh is read-only; never replay an ad POST.
             self.channel_snapshot_request_id += 1
             self.channel_snapshot_in_flight = False
             self.refresh_channel_snapshot()
@@ -9298,6 +9316,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._shutting_down = True
+        self.ads_service.set_channel_live(False)
         self.custom_event_dispatcher.stop()
         self.system_trigger_runtime.stop()
         self.daily_memory_timer.stop()

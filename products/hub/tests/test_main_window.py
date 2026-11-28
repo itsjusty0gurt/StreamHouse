@@ -50,7 +50,7 @@ from shared.streamhouse_shared.models import (
 )
 from products.hub.core.settings import AppSettings, SettingsStore
 from products.hub.core.backup import BackupComponent
-from products.hub.twitch.ads import SnoozeRejected
+from products.hub.twitch.ads import AdWriteRejected
 from products.hub.twitch.auth import TwitchAuthState, TwitchToken
 from products.hub.config.twitch import TWITCH_BOT_SCOPES, TWITCH_SCOPES
 from products.hub.twitch.chatter_history import ChatterHistoryStore, ChatterRecord
@@ -6330,7 +6330,7 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.session_table.item(0, 1).text(), "2h:07m")
 
     def test_running_ad_remembers_duration_and_applies_retry_cooldown(self) -> None:
-        self.window.stream_is_live = True
+        self.window._apply_stream_live_state({"id": "live-stream"})
         self.window.twitch_auth.token = Mock(scopes=["channel:edit:commercial"])
         self.window.twitch_service.auth = self.window.twitch_auth
         self.window.twitch_service.broadcaster_user_id = "42"
@@ -6420,16 +6420,18 @@ class MainWindowTests(unittest.TestCase):
     def test_ad_worker_failure_is_visible_from_chat_workspace(self) -> None:
         self.window.twitch_auth.token = Mock(scopes=["channel:edit:commercial"])
         self.window._apply_stream_live_state({"id": "test"})
-        operation = Mock(side_effect=ValueError("HTTP 400: channel offline"))
-        self.window._start_ads_action("commercial", operation)
-        self.assertTrue(self.window.ads_thread_pool.waitForDone(2_000))
-        self.application.processEvents()
+        with patch.object(self.window.twitch_service, "run_commercial", side_effect=AdWriteRejected(
+            "HTTP 400: channel offline", status=400,
+        )):
+            self.window.run_commercial()
+            self.assertTrue(self.window.ads_thread_pool.waitForDone(2_000))
+            self.application.processEvents()
 
         self.assertIn(
             "Could not start commercial", self.window.ad_detail_label.text()
         )
         self.assertIn("channel offline", self.window.ad_detail_label.text())
-        self.assertTrue(self.window.run_ad_button.isEnabled())
+        self.assertFalse(self.window.run_ad_button.isEnabled())
 
     def test_snooze_blocks_double_activation_and_old_snapshot(self) -> None:
         window = self.window
@@ -6465,6 +6467,196 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(window.ads_service.state.next_at, new_time)
         self.assertEqual(window.ads_service.state.snooze_count, 1)
         self.assertTrue(window.snooze_ad_button.isEnabled())
+
+    def test_run_ads_timeout_requires_a_fresh_authoritative_schedule(self) -> None:
+        window = self.window
+        window.twitch_auth.token = Mock(
+            user_id="42", scopes=["channel:read:ads", "channel:manage:ads", "channel:edit:commercial"]
+        )
+        window.twitch_service.broadcaster_user_id = "42"
+        stream = {"id": "test"}
+        window._apply_stream_live_state(stream)
+        next_ad = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+        schedule = {"next_ad_at": next_ad, "snooze_count": 2, "last_ad_at": 0}
+
+        with (
+            patch.object(window.ads_thread_pool, "start") as write,
+            patch.object(window.channel_snapshot_thread_pool, "start") as read,
+            patch.object(window.twitch_service, "run_commercial", side_effect=TimeoutError()) as post,
+        ):
+            for response in ("failed", "empty", "valid", "late", "no concurrent refresh"):
+                with self.subTest(response=response):
+                    window._apply_ad_schedule(schedule)
+                    window._update_stream_overview_clock()
+                    self.assertTrue(window.run_ad_button.isEnabled())
+                    self.assertTrue(window.snooze_ad_button.isEnabled())
+                    window.refresh_channel_snapshot()
+                    if response == "no concurrent refresh":
+                        window._apply_channel_snapshot(ChannelSnapshotResult(
+                            window.channel_snapshot_request_id, {"stream": stream, "ad_schedule": schedule}
+                        ))
+                    old_id = window.channel_snapshot_request_id
+                    window.run_ad_button.click()
+                    self.assertFalse(window.run_ad_button.isEnabled())
+                    self.assertFalse(window.snooze_ad_button.isEnabled())
+                    reads, writes, posts = read.call_count, write.call_count, post.call_count
+                    if response == "failed":
+                        window._channel_snapshot_failed(old_id, "read timed out")
+                    elif response in {"empty", "valid"}:
+                        window._apply_channel_snapshot(ChannelSnapshotResult(
+                            old_id, {"stream": stream, "ad_schedule": schedule if response == "valid" else None}
+                        ))
+                    write.call_args.args[0].run()
+                    if response == "late":
+                        window._channel_snapshot_failed(old_id, "read timed out")
+                    window._update_stream_overview_clock()
+                    self.assertFalse(window.run_ad_button.isEnabled())
+                    self.assertFalse(window.snooze_ad_button.isEnabled())
+                    self.assertNotIn("Next ads in", window.ad_next_label.text())
+                    self.assertIn("unknown", window.ad_detail_label.text().lower())
+                    self.assertEqual(read.call_count, reads + 1)
+                    window._apply_channel_snapshot(ChannelSnapshotResult(
+                        old_id, {"stream": stream, "ad_schedule": schedule}
+                    ))
+                    window.snooze_next_ad()
+                    window.run_commercial()
+                    self.assertEqual(write.call_count, writes)
+                    self.assertEqual(post.call_count, posts + 1)
+                    window._apply_channel_snapshot(ChannelSnapshotResult(
+                        window.channel_snapshot_request_id, {"stream": stream, "ad_schedule": schedule}
+                    ))
+                    self.assertFalse(window.run_ad_button.isEnabled())
+                    self.assertTrue(window.snooze_ad_button.isEnabled())
+                    self.assertIn("cooldown is unknown", window.run_ad_button.toolTip())
+                    stream = {"id": f"new-{response}"}
+                    window._apply_stream_live_state(stream)
+                    window.refresh_channel_snapshot()
+                    window._apply_channel_snapshot(ChannelSnapshotResult(
+                        window.channel_snapshot_request_id, {"stream": stream, "ad_schedule": schedule}
+                    ))
+                    self.assertTrue(window.run_ad_button.isEnabled())
+
+    def test_confirmed_commercial_discards_older_schedule_and_keeps_cooldown(self) -> None:
+        window = self.window
+        window.twitch_auth.token = Mock(
+            user_id="42", scopes=["channel:read:ads", "channel:manage:ads", "channel:edit:commercial"]
+        )
+        window.twitch_service.broadcaster_user_id = "42"
+        stream = {"id": "test"}
+        window._apply_stream_live_state(stream)
+        next_ad = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+        schedule = {"next_ad_at": next_ad, "snooze_count": 2, "last_ad_at": 0}
+        window._apply_ad_schedule(schedule)
+        with (
+            patch.object(window.ads_thread_pool, "start") as writes,
+            patch.object(window.channel_snapshot_thread_pool, "start"),
+            patch("products.hub.ui.main_window.QTimer.singleShot"),
+            patch.object(window.twitch_service, "run_commercial", return_value={"retry_after": 45}) as post,
+        ):
+            window.refresh_channel_snapshot()
+            old = ChannelSnapshotResult(
+                window.channel_snapshot_request_id, {"stream": stream, "ad_schedule": schedule},
+            )
+            window.run_commercial()
+            writes.call_args.args[0].run()
+            deadline = window.ads_service.state.manual_retry_until
+            self.assertEqual(window.statusBar().currentMessage(), "Commercial started.")
+            window._apply_channel_snapshot(old)
+            self.assertFalse(window.snooze_ad_button.isEnabled())
+            self.assertFalse(window.ads_service.state.schedule_available)
+            window.refresh_channel_snapshot()
+            window._apply_channel_snapshot(ChannelSnapshotResult(
+                window.channel_snapshot_request_id, {"stream": stream, "ad_schedule": schedule},
+            ))
+            self.assertEqual(window.ads_service.state.manual_retry_until, deadline)
+            self.assertFalse(window.run_ad_button.isEnabled())
+            self.assertTrue(window.snooze_ad_button.isEnabled())
+            post.assert_called_once()
+
+    def test_ad_writes_before_worker_start_require_current_authentication(self) -> None:
+        window = self.window
+        scopes = ["channel:read:ads", "channel:manage:ads", "channel:edit:commercial"]
+        next_ad = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+        for button in (window.run_ad_button, window.snooze_ad_button):
+            with (
+                self.subTest(button=button.text()),
+                patch.object(window.ads_thread_pool, "start") as start,
+                patch.object(window.twitch_service, "run_commercial") as commercial,
+                patch.object(window.twitch_service, "snooze_next_ad") as snooze,
+            ):
+                window.twitch_auth.token = Mock(user_id="42", scopes=scopes)
+                window._apply_stream_live_state({"id": "test"})
+                window._apply_ad_schedule({"next_ad_at": next_ad, "snooze_count": 2})
+                window._update_ad_control_state()
+                button.click()
+                window.run_commercial()
+                window.snooze_next_ad()
+                start.assert_called_once()
+                window.twitch_auth.token = Mock(user_id="42", scopes=scopes)
+                start.call_args.args[0].run()
+                self.assertIn("authentication changed", window.statusBar().currentMessage())
+                commercial.assert_not_called()
+                snooze.assert_not_called()
+
+    def test_queued_commercial_cannot_send_after_shutdown_starts(self) -> None:
+        window = self.window
+        window.twitch_auth.token = Mock(user_id="42", scopes=["channel:edit:commercial"])
+        window._apply_stream_live_state({"id": "test"})
+        with (
+            patch.object(window.ads_thread_pool, "start") as start,
+            patch.object(window.twitch_service, "run_commercial") as post,
+            patch.object(window, "refresh_channel_snapshot") as refresh,
+        ):
+            window.run_commercial()
+            start.assert_called_once()
+            window.close()
+            start.call_args.args[0].run()
+            post.assert_not_called()
+            refresh.assert_not_called()
+            self.assertFalse(window.ads_action_in_flight)
+
+    def test_ad_writes_keep_uncertainty_across_disconnect_and_same_account_sign_in(self) -> None:
+        window = self.window
+        scopes = ["channel:read:ads", "channel:manage:ads", "channel:edit:commercial"]
+        next_ad = int((datetime.now(timezone.utc) + timedelta(minutes=5)).timestamp())
+        stream = {"id": "test"}
+        window.twitch_service.broadcaster_user_id = "42"
+        for action in ("snooze_next_ad", "run_commercial"):
+            with (
+                self.subTest(action=action),
+                patch.object(window.ads_thread_pool, "start") as start,
+                patch.object(window.channel_snapshot_thread_pool, "start"),
+                patch.object(window.twitch_module, "reconcile_broadcaster_auth", return_value=False),
+                patch.object(window.twitch_service, action) as post,
+            ):
+                window.twitch_auth.token = Mock(user_id="42", scopes=scopes)
+                window.handle_twitch_auth_changed(TwitchAuthState.SIGNED_IN, "test")
+                window._apply_stream_live_state(stream)
+                schedule = {"next_ad_at": next_ad, "snooze_count": 2, "last_ad_at": 0}
+                window._apply_ad_schedule(schedule)
+
+                def disconnect_during_write(*_args):
+                    window.handle_twitch_status_changed(TwitchConnectionState.DISCONNECTED, "test")
+                    raise TimeoutError()
+
+                post.side_effect = disconnect_during_write
+                getattr(window, action)()
+                start.call_args.args[0].run()
+                issue = window.ads_service.state.write_failure
+                self.assertTrue(issue.unknown)
+                window.twitch_auth.token = None
+                window.handle_twitch_auth_changed(TwitchAuthState.SIGNED_OUT, "")
+                window.twitch_auth.token = Mock(user_id="42", scopes=scopes)
+                window.handle_twitch_auth_changed(TwitchAuthState.SIGNED_IN, "test")
+                self.assertIs(window.ads_service.state.write_failure, issue)
+                self.assertFalse(window.run_ad_button.isEnabled())
+                self.assertFalse(window.snooze_ad_button.isEnabled())
+                window._apply_channel_snapshot(ChannelSnapshotResult(
+                    window.channel_snapshot_request_id, {"stream": stream, "ad_schedule": schedule}
+                ))
+                self.assertEqual(window.run_ad_button.isEnabled(), action == "snooze_next_ad")
+                self.assertTrue(window.snooze_ad_button.isEnabled())
+                post.assert_called_once()
 
     def test_snooze_timeout_requires_a_fresh_authoritative_schedule(self) -> None:
         window = self.window
@@ -6556,7 +6748,7 @@ class MainWindowTests(unittest.TestCase):
             window._apply_channel_snapshot(ChannelSnapshotResult(
                 old_id, {"stream": stream, "ad_schedule": schedule}
             ))
-            self.assertEqual(window.ads_service.state.snooze_unreconciled, "unknown")
+            self.assertTrue(window.ads_service.state.write_failure.unknown)
 
             for invalid, warning in (
                 (None, ()), ({}, ()), ({"next_ad_at": "invalid", "snooze_count": 2}, ()),
@@ -6571,7 +6763,7 @@ class MainWindowTests(unittest.TestCase):
                             {"stream": stream, "ad_schedule": invalid}, warnings=warning,
                         ))
                     self.assertFalse(window.snooze_ad_button.isEnabled())
-                    self.assertTrue(window.run_ad_button.isEnabled())
+                    self.assertFalse(window.run_ad_button.isEnabled())
                     self.assertIn("unknown", window.ad_detail_label.text().lower())
 
             window.refresh_channel_snapshot()
@@ -6580,7 +6772,8 @@ class MainWindowTests(unittest.TestCase):
                 window.channel_snapshot_request_id,
                 {"stream": stream, "ad_schedule": {**schedule, "snooze_count": 0}},
             ))
-            self.assertEqual(window.ads_service.state.snooze_unreconciled, "")
+            self.assertIsNone(window.ads_service.state.write_failure)
+            self.assertTrue(window.run_ad_button.isEnabled())
             self.assertFalse(window.snooze_ad_button.isEnabled())
             self.assertIn("No snoozes remaining", window.snooze_ad_button.toolTip())
             self.assertIn("Snoozes: 0", window.ad_snooze_status_label.text())
@@ -6611,7 +6804,7 @@ class MainWindowTests(unittest.TestCase):
                     self.assertTrue(window.snooze_ad_button.isEnabled())
                     window.snooze_next_ad()
                     start.call_args.args[0].run()
-                    self.assertEqual(window.ads_service.state.snooze_unreconciled, "unknown")
+                    self.assertTrue(window.ads_service.state.write_failure.unknown)
                     if old_result is None:
                         old_result = ChannelSnapshotResult(
                             window.channel_snapshot_request_id,
@@ -6619,7 +6812,7 @@ class MainWindowTests(unittest.TestCase):
                         )
                     else:
                         window._apply_channel_snapshot(old_result)
-                        self.assertEqual(window.ads_service.state.snooze_unreconciled, "unknown")
+                        self.assertTrue(window.ads_service.state.write_failure.unknown)
                         self.assertFalse(window.snooze_ad_button.isEnabled())
             self.assertEqual(post.call_count, 2)
 
@@ -6641,7 +6834,7 @@ class MainWindowTests(unittest.TestCase):
             patch.object(window.channel_snapshot_thread_pool, "start"),
             patch.object(window.twitch_service, "snooze_next_ad") as post,
         ):
-            post.side_effect = [SnoozeRejected("No snoozes left (HTTP 429)"), new_schedule]
+            post.side_effect = [AdWriteRejected("No snoozes left (HTTP 429)", status=429), new_schedule]
             for rejected in (True, False):
                 with self.subTest(rejected=rejected):
                     window.refresh_channel_snapshot()

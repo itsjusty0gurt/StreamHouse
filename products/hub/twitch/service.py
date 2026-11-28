@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 
 from products.hub.config.twitch import TWITCH_REDEMPTION_SCOPES
 from products.hub.core.events import Events
-from products.hub.twitch.ads import SnoozeRejected
+from products.hub.twitch.ads import AdWriteRejected
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.redaction import redact_secret_text
 from products.hub.twitch.eventsub import EventSubWebhookProcessor, LocalEventSubListener
@@ -757,16 +757,18 @@ class TwitchService:
         )
 
     def snooze_next_ad(self) -> dict:
-        try:
-            broadcaster_id, token = self._ads_credentials("channel:manage:ads")
-        except ValueError as error:
-            raise SnoozeRejected(str(error)) from error
+        broadcaster_id, token = self._ads_credentials("channel:manage:ads")
         return self.helix.snooze_ad(broadcaster_id, token)
 
     def _ads_credentials(self, required_scope: str):
-        broadcaster_id, token = self._broadcaster_credentials(required_scope)
+        try:
+            broadcaster_id, token = self._broadcaster_credentials(required_scope)
+        except ValueError as error:
+            raise AdWriteRejected(str(error)) from error
         if isinstance(token.user_id, str) and token.user_id and token.user_id != broadcaster_id:
-            raise ValueError("Twitch broadcaster identity is changing. Wait for Twitch to reconnect.")
+            raise AdWriteRejected(
+                "Twitch broadcaster identity is changing. Wait for Twitch to reconnect."
+            )
         return broadcaster_id, token
 
     def update_stream_title(self, title: str) -> None:

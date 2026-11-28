@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from products.hub.twitch.ads import SnoozeRejected
+from products.hub.twitch.ads import AdWriteRejected
 from products.hub.twitch.auth import TwitchToken
 from products.hub.twitch.automation_triggers import CHANNEL_POINT_REDEMPTION_EVENT_TYPE
 from products.hub.twitch.live import TwitchEventSubSocket, TwitchHelixClient
@@ -362,10 +362,12 @@ class TwitchHelixClientTests(unittest.TestCase):
                         with self.assertRaisesRegex(URLError, "timed out"):
                             operation()
                     else:
-                        expected = SnoozeRejected if action == "snooze" and code != 503 else ValueError
+                        expected = AdWriteRejected if code != 503 else ValueError
                         with self.assertRaisesRegex(expected, f"HTTP {code}.*rejected") as caught:
                             operation()
                         self.assertIs(type(caught.exception), expected)
+                        if isinstance(caught.exception, AdWriteRejected):
+                            self.assertEqual(caught.exception.status, code)
                     open_url.assert_called_once()
 
     @patch("products.hub.twitch.live.urlopen")

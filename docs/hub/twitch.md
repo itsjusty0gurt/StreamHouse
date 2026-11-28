@@ -343,13 +343,22 @@ normalizes these external wire formats to UTC before calculating countdowns,
 warnings and snooze refresh times. Only the successful commercial response sets
 the local manual-ad cooldown; a schedule snapshot does not estimate it. Snooze
 requires a known upcoming automatic ad and a remaining snooze. API operations
-use the existing Qt worker pattern. Ad writes are not retried automatically.
-If a Snooze response is lost, Twitch may already have accepted it: Hub shows
-the outcome as unknown, clears the stale countdown and snooze count, and
-disables Snooze. An explicit Twitch rejection shows the reason instead. In
-either case, only a new valid schedule for the current broadcaster
-and authentication session restores current eligibility. That read establishes
-whether Snooze is available now, not whether the earlier request succeeded.
+use the existing Qt worker pattern. Ad writes are serialized for Live and
+Automation, and never retried automatically. If either response is lost, Hub
+shows the outcome as unknown, clears the stale countdown and snooze count,
+and disables both writes. An explicit Twitch rejection shows its reason instead.
+Only a valid schedule requested after the failure for the current broadcaster
+and token can restore Snooze eligibility. That read establishes what is
+available now, not whether the earlier request succeeded.
+
+The schedule reports the last ad but not the remaining commercial cooldown.
+After an unconfirmed Run Ads request or Twitch HTTP 429, Hub does not reopen
+Run Ads in that stream, even if a refreshed schedule reports no ad yet.
+Without a confirmed cooldown, Hub waits for a different confirmed live stream
+whose valid schedule reports no prior ad. Use Twitch Creator Dashboard to
+check the current state. Hub preserves a known `retry_after` and never guesses
+or shortens it from schedule data. This safeguard is in memory; do not restart
+Hub as a way of retrying an unconfirmed request.
 
 Stream online/offline EventSub notifications update stream status and Ads
 controls immediately, then request a fresh snapshot. A snapshot requested

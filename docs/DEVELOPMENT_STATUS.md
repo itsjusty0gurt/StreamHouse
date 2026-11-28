@@ -125,6 +125,36 @@ commit and the correction (3 tests each); the native cause is unverified.
 The unchanged full-suite retry passed in one process: 1,724 tests and 444
 subtests, no failures, skips, or native exits. Compilation and diff checks passed.
 
+The next merge review reproduced the same pending-to-failure defect in Run Ads.
+When a commercial POST timed out, the shared pending flag cleared but stale
+schedule data and both write controls became actionable. Failed and empty reads
+while the write was pending reproduced it; the new regression also covers a
+valid concurrent read, a late read, and no concurrent read. Offline packaged
+acceptance of the Snooze follow-up (`a20e7778dccc756da798d3600b6f001a735ea3d8`)
+applies only to that earlier build.
+
+Both writes now use the same in-memory pending and failure checks in
+`AdsService`, including calls from Automation. Explicit rejections display
+Twitch's reason. Ambiguous writes invalidate the shared schedule, disable
+both actions, and are never replayed. A valid read initiated after the failure,
+for the current broadcaster and token, can restore Snooze where eligible.
+Commercial success preserves the exact returned `retry_after`; a schedule
+read never changes that known deadline. After an ambiguous commercial (or
+a commercial 429), Twitch's schedule cannot confirm the original stream's
+remaining cooldown or rule out a write still being processed. Hub keeps Run
+Ads disabled until it sees a different confirmed stream with no ad recorded;
+it does not guess a timeout. The guard is in memory, not persisted across
+Hub restarts. Neither a fresh read nor the new-stream reset adjudicates the
+earlier write's outcome. No live writes or live eligibility timing were tested.
+
+Shared write-safety validation: 284 focused tests and 121 subtests passed.
+An earlier focused run exposed an old cooldown test that set only a widget
+flag; its setup now uses the production live-state path, with the assertions
+unchanged. The early full run was stopped after that test issue. The final
+uninterrupted run passed 1,731 tests and 461 subtests with no failures,
+errors, skips, or native exits; the historical Qt access violation did not
+recur. Python compilation and `git diff --check` passed.
+
 **Counters UI lifecycle correction — implemented, offline accepted, and merged.**
 The November 25 local fault log and support-bundle copy show a GUI-thread
 access violation in Counters refresh during channel snapshot application.

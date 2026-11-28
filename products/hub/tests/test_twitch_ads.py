@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 from products.hub.automation.variable_providers import AdsVariableProvider
 from products.hub.automation.variable_registry import VariableRegistry
-from products.hub.twitch.ads import AdsService, SnoozeRejected
+from products.hub.twitch.ads import AdsService, AdWriteRejected
 
 
 class FakeTwitchAdsClient:
@@ -90,6 +90,7 @@ class AdsServiceTests(unittest.TestCase):
                     "next_ad_at": value,
                     "last_ad_at": value,
                     "snooze_refresh_at": value,
+                    "snooze_count": 1,
                 }, now=self.now)
                 self.assertIsNone(self.service.state.next_at)
                 self.assertIsNone(self.service.state.last_at)
@@ -168,16 +169,31 @@ class AdsServiceTests(unittest.TestCase):
         self.assertEqual(self.client.commercial_calls, [180, 60])
 
     def test_pending_action_rejects_another_write_without_blocking(self) -> None:
-        def snooze() -> dict:
-            with self.assertRaisesRegex(ValueError, "already in progress"):
-                self.service.run_commercial(60, now=self.now)
-            return self.schedule()
+        for action in ("commercial", "snooze"):
+            with self.subTest(action=action):
+                self.client = FakeTwitchAdsClient()
+                self.service = AdsService(self.client)
+                self.service.set_channel_live(True)
+                self.service.apply_schedule(self.schedule(), now=self.now)
 
-        self.client.snooze_next_ad = Mock(side_effect=snooze)
-        self.service.snooze(now=self.now)
-        self.assertEqual(self.client.commercial_calls, [])
-        self.service.run_commercial(60, now=self.now)
-        self.assertEqual(self.client.commercial_calls, [60])
+                def pending(*_args) -> dict:
+                    self.assertTrue(self.service.write_pending)
+                    self.assertFalse(self.service.apply_schedule(None, error="refresh failed"))
+                    for another in (self.service.snooze, lambda: self.service.run_commercial(60)):
+                        with self.assertRaisesRegex(ValueError, "already in progress"):
+                            another()
+                    return self.schedule() if action == "snooze" else {"retry_after": 45}
+
+                if action == "snooze":
+                    self.client.snooze_next_ad = Mock(side_effect=pending)
+                    self.service.snooze(now=self.now)
+                    self.client.snooze_next_ad.assert_called_once()
+                    self.assertEqual(self.client.commercial_calls, [])
+                else:
+                    self.client.run_commercial = Mock(side_effect=pending)
+                    self.service.run_commercial(60, now=self.now)
+                    self.client.run_commercial.assert_called_once_with(60)
+                self.assertFalse(self.service.write_pending)
 
     def test_offline_state_has_no_schedule_warnings(self) -> None:
         self.service.apply_schedule(self.schedule(seconds=301), now=self.now)
@@ -196,6 +212,7 @@ class AdsServiceTests(unittest.TestCase):
         self.assertEqual(self.service.tick(self.now + timedelta(seconds=302)), ())
 
     def test_account_reset_drops_a_pending_snooze_response(self) -> None:
+        self.service.apply_schedule(self.schedule(), now=self.now)
         def snooze() -> dict:
             self.service.reset()
             return self.schedule()
@@ -228,19 +245,24 @@ class AdsServiceTests(unittest.TestCase):
         self.assertEqual(self.service.tick(self.now + timedelta(seconds=4)), ())
 
     def test_uncertain_snooze_blocks_service_writes_and_preserves_confirmed_read_only_state(self) -> None:
-        self.service.apply_schedule(self.schedule(), now=self.now)
         self.service.run_commercial(60, now=self.now)
-        self.service.observe_ad_break(
-            {"started_at": self.now.isoformat(), "duration_seconds": 60},
-            received_at=self.now,
-        )
+        self.service.apply_schedule(self.schedule(), now=self.now)
         revision = self.service.schedule_revision
-        self.client.snooze_next_ad = Mock(side_effect=TimeoutError("response lost"))
-        for _ in range(2):
+
+        def lose_response_during_ad() -> dict:
+            self.service.observe_ad_break(
+                {"started_at": self.now.isoformat(), "duration_seconds": 60},
+                received_at=self.now,
+            )
+            raise TimeoutError("response lost")
+
+        self.client.snooze_next_ad = Mock(side_effect=lose_response_during_ad)
+        for write in (self.service.snooze, self.service.snooze,
+                      lambda **kwargs: self.service.run_commercial(60, **kwargs)):
             with self.assertRaisesRegex(ValueError, "Snooze outcome unknown"):
-                self.service.snooze(now=self.now)
+                write(now=self.now)
         self.client.snooze_next_ad.assert_called_once()
-        self.assertEqual(self.service.state.snooze_unreconciled, "unknown")
+        self.assertTrue(self.service.state.write_failure.unknown)
         self.assertIsNone(self.service.state.next_at)
         self.assertIsNone(self.service.state.values(self.now)["snooze_count"])
         self.assertTrue(self.service.state.in_progress)
@@ -249,24 +271,104 @@ class AdsServiceTests(unittest.TestCase):
 
     def test_definitive_snooze_rejection_invalidates_schedule_without_claiming_uncertainty(self) -> None:
         self.service.apply_schedule(self.schedule(), now=self.now)
-        self.client.snooze_error = SnoozeRejected("Twitch rejected Snooze (HTTP 429)")
-        with self.assertRaisesRegex(SnoozeRejected, "HTTP 429"):
+        self.client.snooze_error = AdWriteRejected("Twitch rejected Snooze (HTTP 429)")
+        with self.assertRaisesRegex(AdWriteRejected, "HTTP 429"):
             self.service.snooze(now=self.now)
-        self.assertEqual(self.service.state.snooze_unreconciled, "rejected")
+        self.assertFalse(self.service.state.write_failure.unknown)
         self.assertFalse(self.service.state.schedule_available)
         self.assertFalse(self.service.apply_schedule(self.schedule()))
         self.assertTrue(self.service.apply_schedule(
             {**self.schedule(), "snooze_count": 0}, now=self.now,
             expected_revision=self.service.schedule_revision,
         ))
-        self.assertEqual(self.service.state.snooze_unreconciled, "")
+        self.assertIsNone(self.service.state.write_failure)
         self.assertEqual(self.service.state.snooze_count, 0)
 
     def test_incomplete_success_reply_does_not_confirm_a_snooze(self) -> None:
+        self.service.apply_schedule(self.schedule(), now=self.now)
         self.client.snooze_result = {"snooze_count": 1}
         with self.assertRaisesRegex(ValueError, "Snooze outcome unknown"):
             self.service.snooze(now=self.now)
-        self.assertEqual(self.service.state.snooze_unreconciled, "unknown")
+        self.assertTrue(self.service.state.write_failure.unknown)
+
+    def test_both_writes_share_validation_reconciliation_and_no_replay(self) -> None:
+        for action in ("commercial", "snooze"):
+            for error in (TimeoutError("lost"), AdWriteRejected("Twitch refused (HTTP 400)", status=400)):
+                with self.subTest(action=action, rejection=isinstance(error, AdWriteRejected)):
+                    self.client = FakeTwitchAdsClient()
+                    self.service = AdsService(self.client)
+                    self.service.set_channel_live(True, session="original")
+                    schedule = {**self.schedule(), "last_ad_at": 0}
+                    self.service.apply_schedule(schedule, now=self.now)
+                    old_revision = self.service.schedule_revision
+                    post = Mock(side_effect=error)
+                    write = self.service.snooze
+                    if action == "commercial":
+                        self.client.run_commercial = post
+                        write = lambda **kwargs: self.service.run_commercial(60, **kwargs)
+                    else:
+                        self.client.snooze_next_ad = post
+                    with self.assertRaises(ValueError):
+                        write(now=self.now)
+                    rejected = isinstance(error, AdWriteRejected)
+                    issue = self.service.state.write_failure
+                    self.assertEqual((issue.action, issue.unknown), (action, not rejected))
+                    self.assertFalse(self.service.state.schedule_available)
+                    self.assertFalse(self.service.apply_schedule(schedule, expected_revision=old_revision))
+                    revision = self.service.schedule_revision
+                    for value, failure in (
+                        (None, "HTTP 401"), (None, ""), ({}, ""), (schedule, "HTTP 503"),
+                        ({**schedule, "snooze_count": True}, ""),
+                        ({**schedule, "next_ad_at": "invalid"}, ""),
+                    ):
+                        self.assertFalse(self.service.apply_schedule(
+                            value, error=failure, expected_revision=revision,
+                        ))
+                        self.assertIs(self.service.state.write_failure, issue)
+                    for retry in (self.service.snooze, lambda **kw: self.service.run_commercial(60, **kw)):
+                        with self.assertRaisesRegex(ValueError, "unknown|fresh ad schedule"):
+                            retry(now=self.now)
+                    post.assert_called_once()
+                    self.assertTrue(self.service.apply_schedule(
+                        {**schedule, "next_ad_at": 0, "snooze_count": 0},
+                        now=self.now, expected_revision=revision,
+                    ))
+                    self.assertIsNone(self.service.state.write_failure)
+                    self.assertEqual(
+                        self.service.state.commercial_cooldown_unknown,
+                        action == "commercial" and not rejected,
+                    )
+                    with self.assertRaisesRegex(ValueError, "No upcoming"):
+                        self.service.snooze(now=self.now)
+                    post.assert_called_once()
+
+    def test_commercial_schedule_cannot_guess_a_cooldown_or_overwrite_known_break(self) -> None:
+        for failure in (TimeoutError(), AdWriteRejected("Cooldown (HTTP 429)", status=429)):
+            with self.subTest(failure=type(failure).__name__):
+                client = FakeTwitchAdsClient()
+                service = AdsService(client)
+                service.set_channel_live(True, session="original")
+                old = {**self.schedule(), "last_ad_at": 0}
+                service.apply_schedule(old, now=self.now)
+                client.run_commercial = Mock(side_effect=failure)
+                with self.assertRaises(ValueError):
+                    service.run_commercial(60, now=self.now)
+                revision = service.schedule_revision
+                service.observe_ad_break(
+                    {"started_at": self.now.isoformat(), "duration_seconds": 60},
+                    received_at=self.now,
+                )
+                service.tick(self.now + timedelta(seconds=60))
+                self.assertFalse(service.apply_schedule(old, expected_revision=revision))
+                for schedule in (self.schedule(), old, old):
+                    service.apply_schedule(schedule, expected_revision=service.schedule_revision)
+                    with self.assertRaisesRegex(ValueError, "Commercial cooldown is unknown"):
+                        service.run_commercial(60, now=self.now + timedelta(seconds=600))
+                self.assertIsNone(service.state.manual_retry_until)
+                client.run_commercial.assert_called_once_with(60)
+                service.set_channel_live(True, session="new")
+                self.assertTrue(service.apply_schedule(old, expected_revision=service.schedule_revision))
+                self.assertFalse(service.state.commercial_cooldown_unknown)
 
     def test_ads_variables_use_registry_provider_and_types(self) -> None:
         self.service.apply_schedule(self.schedule(), now=self.now)
