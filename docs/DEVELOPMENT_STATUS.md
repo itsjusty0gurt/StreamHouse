@@ -66,7 +66,7 @@ The following are investigation priorities, not confirmed root causes:
 7. Twitch Ad Manager reliability.
 8. Other confirmed regressions.
 
-**Twitch Ad Manager reliability — Phase 1 (awaiting final acceptance and integration).**
+**Twitch Ad Manager reliability — Phase 1 (merged into `develop`).**
 The compact Live → Chat controls and remembered 30–180-second duration
 (default 180) are unchanged. No OAuth scopes were added.
 
@@ -213,11 +213,28 @@ unusable cooldown is not shown as a rejection and retains the conservative
 write restriction. A malformed reconciliation read cannot clear uncertainty
 or restore a stale countdown. New mocked regressions cover both payloads,
 non-retry, late reads, and recovery from a fresh valid Snooze schedule.
-Authenticated live behavior remains unverified; the guard still does not
-survive a Hub restart. The feature remains pending acceptance and integration.
+Authenticated live behavior remains unverified; the in-memory write-safety
+guard does not survive a full Hub restart.
 
 Response-validation gate: 54 focused tests and 73 subtests passed. The
 uninterrupted full suite passed 1,738 tests and 474 subtests with no failures,
+errors, skips, or native exits. Compilation and `git diff --check` passed.
+
+Manual packaged offline acceptance passed for
+`e64624416f21a7a0b3f2d4d00c353d2384218650` (Windows product and file version
+`0.3.0-alpha`). `develop` was fast-forwarded to that commit. No authenticated
+schedule, real Snooze or commercial, or live ad event timing was verified.
+
+The first integration run exited with Windows access violation `0xC0000005`
+after 528 logged passes of 1,738 collected tests, while
+`test_deleting_custom_queue_reassigns_routines_to_default` was active. The
+preceding test, `test_delete_routine_preserves_scroll_and_selects_nearby_routine`,
+passed. No traceback or Qt lifetime warning was captured. The affected test
+passed alone and in its original five-test neighbourhood; no baseline
+comparison was needed because neither check reproduced the crash. The cause
+and any relationship to historical native Qt instability remain unresolved.
+Final validation passed 55 focused tests and 73 subtests; the uninterrupted
+full retry passed 1,738 tests and 474 subtests with exit code 0 and no failures,
 errors, skips, or native exits. Compilation and `git diff --check` passed.
 
 **Counters UI lifecycle correction — implemented, offline accepted, and merged.**

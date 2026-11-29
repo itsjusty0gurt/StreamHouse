@@ -362,8 +362,9 @@ in-memory write restrictions and cooldown across account switches, token
 renewal, and reconnect. Hub reloads the displayed schedule rather than
 restoring it from another view. A late write result affects only the account
 that sent it. Restarting Hub loses this history; it is not evidence that an
-unconfirmed write failed. Check Twitch before retrying. These safeguards
-were tested with mocked requests; authenticated live behavior remains unverified.
+unconfirmed write failed. Check Twitch before retrying. The integrated changes
+passed mocked regression tests and packaged offline acceptance. Authenticated
+live behavior, including real Snooze and Run Ads requests, remains unverified.
 
 Hub validates ad responses before updating restrictions. A commercial
 acknowledgement without a usable cooldown keeps the conservative Run Ads
