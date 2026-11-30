@@ -143,6 +143,7 @@ from products.hub.modules import AutomationSubpageRegistry, TriggerProviderRegis
 from products.hub.soundboard.store import SoundboardStore
 from products.hub.twitch.commands import TwitchCommandTriggerStore
 from products.hub.twitch.engagement import ENGAGEMENT_TASKS
+from products.hub.twitch.general_catalog import GENERAL_MENU, GENERAL_SCHEMAS, LANGUAGES, TWITCH_MENU_GROUPS
 from products.hub.twitch.tasks import SendTwitchChatMessageTask, TWITCH_TASK_LABELS
 from products.hub.twitch.automation_triggers import (
     ADS_TRIGGER_TYPES,
@@ -1603,6 +1604,7 @@ class TaskEditorDialog(QDialog):
         **MUSIC_TASK_LABELS,
     }
     SCHEMAS: dict[str, tuple[dict[str, object], ...]] = {
+        **GENERAL_SCHEMAS,
         "core.comment": (
             {
                 "key": "comment",
@@ -2216,10 +2218,30 @@ class TaskEditorDialog(QDialog):
                 widget.setMinimumWidth(self.SOURCE_TRANSFORM_FIELD_MINIMUM_WIDTH)
             fields[key] = widget
             row_widget = self._with_variable_picker(key, widget, row_widget)
-            if task_type in ENGAGEMENT_TASKS:
+            if task_type in ENGAGEMENT_TASKS or task_type in GENERAL_SCHEMAS:
                 engagement_rows[key] = row_widget
             form.addRow(str(spec.get("label", "")), row_widget)
         self.field_widgets[task_type] = fields
+        if task_type == "twitch.update_chat_settings":
+            def wire_duration(mode_key, duration_key):
+                mode, duration = fields[mode_key], engagement_rows[duration_key]
+                def refresh_duration():
+                    duration.setEnabled(mode.currentData() == "on")
+                refresh_duration()
+                mode.currentIndexChanged.connect(refresh_duration)
+
+            wire_duration("follower_mode", "follower_mode_duration")
+            wire_duration("slow_mode", "slow_mode_wait_time")
+        if task_type == "twitch.update_stream_language":
+            picker = QComboBox()
+            picker.addItem("Choose a language…", "")
+            for code, label in sorted(LANGUAGES.items(), key=lambda row: row[1]):
+                picker.addItem(f"{label} ({code})", code)
+            picker.activated.connect(
+                lambda index: fields["language"].setText(picker.itemData(index))
+                if index else None
+            )
+            form.addRow("", picker)
         if task_type in ENGAGEMENT_TASKS:
             if "mode" in fields:
                 selector = fields["mode"]
@@ -7084,13 +7106,13 @@ class AutomationPage(QWidget):
             variables_menu = None
             logic_menu = None
             files_menu = None
-            engagement_menus = {}
+            twitch_menus = {}
             if service_name == "Twitch":
-                for family, title in (("poll", "Polls"), ("prediction", "Predictions")):
+                for title in TWITCH_MENU_GROUPS:
                     submenu = QMenu(title, service_menu)
                     service_menu.addMenu(submenu)
                     service_menu._streamhouse_task_submenus.append(submenu)
-                    engagement_menus[family] = submenu
+                    twitch_menus[title] = submenu
             if service_name == "Core":
                 scripts_menu = QMenu("Scripts", service_menu)
                 service_menu.addMenu(scripts_menu)
@@ -7128,9 +7150,11 @@ class AutomationPage(QWidget):
                     )
                 )
                 if task_type in ENGAGEMENT_TASKS:
-                    target_menu = engagement_menus[ENGAGEMENT_TASKS[task_type][1]]
+                    target_menu = twitch_menus[{"poll": "Polls", "prediction": "Predictions"}[ENGAGEMENT_TASKS[task_type][1]]]
+                elif service_name == "Twitch":
+                    target_menu = twitch_menus[GENERAL_MENU.get(task_type, "Utilities")]
                 if task_type == "twitch.run_commercial":
-                    duration_menu = QMenu(label, service_menu)
+                    duration_menu = QMenu(label, target_menu)
                     for seconds in (30, 60, 90, 180):
                         action = duration_menu.addAction(
                             f"{seconds} seconds",
@@ -7149,7 +7173,7 @@ class AutomationPage(QWidget):
                         ),
                     )
                     customize_action.setEnabled(task_type in available)
-                    service_menu.addMenu(duration_menu)
+                    target_menu.addMenu(duration_menu)
                     service_menu._streamhouse_task_submenus.append(duration_menu)
                     continue
                 action = target_menu.addAction(

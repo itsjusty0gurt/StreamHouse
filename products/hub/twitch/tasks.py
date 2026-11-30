@@ -20,6 +20,8 @@ from products.hub.automation.variable_registry import (
 from products.hub.twitch.channel_information import ChannelInformationStore
 from products.hub.twitch.engagement import ENGAGEMENT_LABELS
 from products.hub.twitch.engagement_tasks import TwitchEngagementTask
+from products.hub.twitch.general_catalog import GENERAL_TASKS
+from products.hub.twitch.general_tasks import TwitchGeneralTask
 from products.hub.twitch.service import TwitchService
 from shared.streamhouse_runtime.logger import Logger
 
@@ -153,6 +155,7 @@ TWITCH_TASK_LABELS = {
     "twitch.moderate_user": "Twitch — Moderate user",
     "twitch.update_redemption": "Twitch — Fulfill or refund redemption",
     **ENGAGEMENT_LABELS,
+    **{key: f"Twitch — {value[0]}" for key, value in GENERAL_TASKS.items()},
 }
 
 TWITCH_INFORMATION_TASK_TYPES = frozenset(
@@ -708,6 +711,9 @@ def register_twitch_tasks(
     information_provider = channel_information_provider or ChannelInformationStore
     registry.register(BuildSocialLinksMessageTask(information_provider))
     for task_type in TWITCH_TASK_LABELS:
+        if task_type in GENERAL_TASKS:
+            registry.register(TwitchGeneralTask(service, task_type, variable_resolver))
+            continue
         if task_type in ENGAGEMENT_LABELS:
             registry.register(TwitchEngagementTask(service, task_type, variable_resolver))
             continue

@@ -262,7 +262,7 @@ contextual Variables), and the current stabilization corrections are complete.
 1. **Twitch Automation Pass 2A — complete and merged:** create, end and look
    up Polls; create, lock, resolve, cancel and look up Predictions. Offline
    acceptance passed; authenticated live operations remain unverified.
-2. **Twitch Automation Pass 2B — general-purpose tasks (next, not started):** Send
+2. **Twitch Automation Pass 2B — implemented, awaiting manual acceptance:** Send
    Announcement, Create Clip, Start Raid, Cancel Raid, Change Chat Settings,
    Clear Chat, Update Stream Tags, Update Stream Language, Update Content
    Classification, Manage Moderator, Manage VIP, Enable/Disable Channel Point

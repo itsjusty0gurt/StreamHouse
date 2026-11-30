@@ -317,7 +317,7 @@ def test_task_registration_outputs_and_worker_thread_without_synthetic_event(bro
     api.side_effect = respond
     registry = TaskRegistry()
     register_twitch_tasks(registry, broadcaster)
-    assert len(TWITCH_TASK_LABELS) == 24
+    assert len(TWITCH_TASK_LABELS) == 39
     assert set(ENGAGEMENT_TASKS).issubset(registry.registered_types())
     task = TaskDefinition("id", "twitch.create_poll", "Create Poll", {"title": "{custom.title}", "choices": "{custom.choice}\nNo"})
     context = {"custom.title": "Game night", "custom.choice": "Yes"}

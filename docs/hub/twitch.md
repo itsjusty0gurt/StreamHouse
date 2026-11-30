@@ -628,6 +628,86 @@ and 1,822 full-suite tests and 486 subtests in one uninterrupted run.
 Authenticated live Poll and Prediction operations remain unverified. No live
 Twitch writes were performed. The historical native Qt crash remains unresolved.
 
+## General-purpose Twitch Automation (Pass 2B)
+
+Use **Automation → Add Task → Twitch**. The 15 additions bring Twitch to 39
+executable tasks. Categories are Chat, Moderation, Stream, Users, Clips, Raids,
+Channel Points, Ads, Polls, Predictions, Hype Train, and Utilities. Existing
+task IDs and saved configuration are unchanged. Status: **implemented, awaiting
+manual offline acceptance**; authenticated live operations are unverified.
+
+| Category | Task ID | Inputs and behavior | Main account scope |
+| --- | --- | --- | --- |
+| Chat | `twitch.send_announcement` | 1–500 characters; Primary, Blue, Green, Orange, or Purple. Twitch may send a user-token announcement across Shared Chat. Acceptance is not proof of delivery. | `moderator:manage:announcements` |
+| Chat | `twitch.update_chat_settings` | Leave unchanged, Enable, or Disable each of Emote-only, Followers-only, Subscribers-only, Slow Mode and Unique Chat. For enabled modes, follow time is 0–129600 minutes and slow wait is 3–120 seconds. | `moderator:manage:chat_settings` |
+| Chat | `twitch.clear_chat` | Clears the connected channel chat without a message or user target. | `moderator:manage:chat_messages` |
+| Stream | `twitch.update_stream_tags` | One tag per line, in order; replaces all custom tags. Empty clears them. Up to 10 distinct tags, 25 characters each, no spaces or punctuation. Twitch can reject tags under its moderation rules. | `channel:manage:broadcast` |
+| Stream | `twitch.update_stream_language` | Official language code or `other`; common codes are selectable by name. Twitch validates the supported language set. | `channel:manage:broadcast` |
+| Stream | `twitch.update_content_classification` | Enable/disable one of the six editable labels. Twitch assigns Mature-Rated Games from the category and disallows manual changes. | `channel:manage:broadcast` |
+| Moderation | `twitch.manage_moderator` | Add/remove a specific login or ID. Does not swap roles. | `channel:manage:moderators` |
+| Moderation | `twitch.manage_vip` | Add/remove a specific login or ID. Requires eligible VIP slots and no conflicting role. | `channel:manage:vips` |
+| Moderation | `twitch.set_shield_mode` | Enable or disable using Twitch’s configured Shield Mode settings. | `moderator:manage:shield_mode` |
+| Channel Points | `twitch.set_reward_enabled` | Stable reward ID; enable/disable only. | `channel:manage:redemptions` |
+| Channel Points | `twitch.set_reward_paused` | Stable reward ID; pause/resume only. Resume does not enable disabled rewards. | `channel:manage:redemptions` |
+| Raids | `twitch.start_raid` | Resolve a channel login or ID; submit one raid and share its pending countdown with the Raid page. | `channel:manage:raids` |
+| Raids | `twitch.cancel_raid` | Cancel a locally tracked pending raid. No target input. Twitch may reject cancellation after completion. | `channel:manage:raids` |
+| Clips | `twitch.create_clip` | Current broadcaster or another eligible live channel, optional title and 5–60 seconds (0.1s precision). Twitch defaults to 30 seconds. This is the live-stream endpoint, not VOD clipping. | `clips:edit` |
+| Hype Train | `twitch.get_hype_train_status` | Read-only; no input. Reads current Twitch state rather than waiting for EventSub. | `channel:read:hype_train` |
+
+Automation uses the Main / Broadcaster Account. Moderator routes send the
+authorized user's ID as the moderator ID. The bot is not a fallback. Only
+`clips:edit` and `moderator:manage:shield_mode` were added; reauthorize the
+Main account if an older token lacks a required permission. Twitch enforces
+eligibility, role conflicts, ownership and rate limits. Channel Point reward
+updates apply only to rewards created by this Twitch application, even when
+other rewards are visible on the channel. Reward creation/deletion stays in
+the management page. Applicable text fields support Variables.
+
+Announcement, chat settings/clear, and roles reuse the slash-command paths.
+Stream tasks reuse the Helix title/category update path and send only the
+selected field. Reward tasks reuse the Channel Points management update
+path after checking the authoritative manageable list. Raid tasks and the
+Raid page share initiation, cancellation, and the pending-write guard.
+Confirmed initiation uses the existing **Raid Out Started** trigger and
+countdown; only an actual EventSub notification confirms raid completion.
+Automation does not open the target channel in a browser. Automation raid
+starts do not independently measure viewer count. Shield Mode and Hype Train
+EventSub triggers stay unchanged. The new Shield Mode, live clip creation,
+clip-ID lookup and Hype Train status methods use the existing Twitch client.
+Raid tracking is in memory for this Hub session. For raids started outside Hub,
+use Twitch directly. Check Twitch before attempting another raid if the
+first request's result was unknown.
+
+**Routine-scoped outputs.** Create Clip sets `automation.created_clip_id`,
+`automation.created_clip_edit_url`, `automation.created_clip_url`, and
+`automation.clip_creation_status`. Status is `initiated` after acceptance or
+`available` when a short authoritative lookup confirms the clip. If not yet
+available, the public URL remains blank. Edit URLs are temporary.
+Hype Train sets `automation.hype_train_lookup_status`,
+`automation.hype_train_active`, and, where present, the `automation.hype_train_`
+fields `id`, `level`, `progress`, `goal`, `total`, `top_contributors`,
+`started_at`, and `expires_at`. The current endpoint exposes no cooldown or
+last-ended timestamp. `inactive` is distinct from a missing scope or failed
+read. Failed operations clear old outputs from the same task family.
+
+Writes are not retried automatically. If Twitch's outcome is unknown or
+an acknowledged response cannot be verified, check Twitch before retrying
+manually. See the official [Chat](https://dev.twitch.tv/docs/api/reference/chat/),
+[Channels](https://dev.twitch.tv/docs/api/reference/channels/),
+[Moderation](https://dev.twitch.tv/docs/api/reference/moderation/),
+[Channel Points](https://dev.twitch.tv/docs/api/reference/channel-points/),
+[Raids](https://dev.twitch.tv/docs/api/reference/raids/),
+[Clips](https://dev.twitch.tv/docs/api/reference/clips/), and
+[Hype Train](https://dev.twitch.tv/docs/api/reference/hype-train/) contracts.
+
+**Offline acceptance:** Run the isolated build with a fresh
+`STREAMHOUSE_DATA_DIR` and stay signed out. Check all 15 new tasks and the
+existing Twitch tasks in the grouped menu. Configure an announcement, a
+single chat-mode change, tags/classification, roles, separate reward
+enable/pause actions, a Variable-based raid target, and the clip/Hype Train
+tasks. Save, reload and duplicate the routine. Verify signed-out
+authentication feedback and close Hub. Do not send real Twitch writes.
+
 ## Planned Hub channel workspace
 
 The planned **Twitch** structure is:

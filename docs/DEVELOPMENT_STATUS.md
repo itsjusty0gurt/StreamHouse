@@ -28,8 +28,8 @@
    authorization, recovery, and independent disconnect controls.
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
-8. **Next 0.4 step:** Twitch Automation Pass 2B, not yet started. Pass 2A
-   is accepted and integrated. Separately, tag and publish `v0.3.0-alpha` only
+8. **Next 0.4 step:** manual offline acceptance for Twitch Automation Pass
+   2B. Pass 2A is accepted and integrated. Separately, tag and publish `v0.3.0-alpha` only
    after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
    [architecture](ARCHITECTURE.md), [0.3 foundation](architecture/hub-0.3-foundation.md),
@@ -58,7 +58,21 @@ corrections preceded this work. The order is Twitch Automation Pass 2A
 (Polls/Predictions), Pass 2B (general-purpose tasks), Pass 3 (Engagement and
 Activity Feed), Pass 4 (platform-contributed Stream Information in Core
 Live), final Twitch functional acceptance and feature freeze, then OBS
-development review. Passes 2B–4 have not started here.
+development review. Passes 3 and 4 have not started.
+
+**Twitch Automation Pass 2B — implemented, awaiting manual acceptance.**
+Fifteen approved tasks bring the Twitch executable catalog to 39 with no
+new triggers or storage schema. See the [Twitch guide](hub/twitch.md#general-purpose-twitch-automation-pass-2b)
+for IDs, menus, scopes, shared service ownership, routine outputs, and the
+offline checklist. Just two new permissions are requested:
+`moderator:manage:shield_mode` and `clips:edit`. Authenticated live
+operations remain unverified. No live Twitch write was performed.
+
+Validation passed 425 focused tests and 168 subtests, including 66 new
+general-task cases and one new Raid page regression. The full gate passed
+1,889 tests and 501 subtests uninterrupted (exit 0; no failures, errors,
+skips, or native exits). All 15 changed Python files compiled and Git diff
+checks passed. The historical native Qt crash remains unresolved.
 
 **Twitch Automation Pass 2A — complete and merged.** `develop` was
 fast-forwarded to the accepted implementation
@@ -944,9 +958,9 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Start Twitch Automation Pass 2B only when prompted. Follow the approved
-   order through Twitch functional acceptance and feature freeze before
-   reviewing OBS work.
+1. Manually accept and integrate Twitch Automation Pass 2B before starting
+   Engagement (Pass 3). Follow the approved order through Twitch functional
+   acceptance and feature freeze before reviewing OBS work.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those

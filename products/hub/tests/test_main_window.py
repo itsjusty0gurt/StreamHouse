@@ -1235,9 +1235,13 @@ class MainWindowTests(unittest.TestCase):
             [action.text() for action in counters_menu.actions()],
             ["Increase", "Decrease", "Set", "Reset"],
         )
-        twitch_tasks = [action.text() for action in twitch_menu.actions()]
-        self.assertIn("Send chat message", twitch_tasks)
-        self.assertIn("Run commercial", twitch_tasks)
+        twitch_groups = {action.text(): action.menu() for action in twitch_menu.actions()}
+        self.assertEqual(list(twitch_groups), [
+            "Chat", "Moderation", "Stream", "Users", "Clips", "Raids", "Channel Points",
+            "Ads", "Polls", "Predictions", "Hype Train", "Utilities",
+        ])
+        self.assertIn("Send chat message", [action.text() for action in twitch_groups["Chat"].actions()])
+        self.assertIn("Run commercial", [action.text() for action in twitch_groups["Ads"].actions()])
         self.assertEqual(
             [action.text() for action in music_menu.actions()],
             [
@@ -1252,7 +1256,7 @@ class MainWindowTests(unittest.TestCase):
         )
         commercial_menu = next(
             action.menu()
-            for action in twitch_menu.actions()
+            for action in twitch_groups["Ads"].actions()
             if action.text() == "Run commercial"
         )
         self.assertEqual(
@@ -1269,8 +1273,8 @@ class MainWindowTests(unittest.TestCase):
                 "Customize…",
             ],
         )
-        self.assertIn("Moderate user", twitch_tasks)
-        self.assertIn("Fulfill or refund redemption", twitch_tasks)
+        self.assertIn("Moderate user", [action.text() for action in twitch_groups["Moderation"].actions()])
+        self.assertIn("Fulfill or refund redemption", [action.text() for action in twitch_groups["Channel Points"].actions()])
 
     def test_commercial_duration_menu_adds_configured_task_directly(self) -> None:
         routine = self.twitch_command_trigger_store.routine_store.add(
@@ -1287,7 +1291,7 @@ class MainWindowTests(unittest.TestCase):
         )
         commercial_menu = next(
             action.menu()
-            for action in twitch_menu.actions()
+            for action in next(group.menu() for group in twitch_menu.actions() if group.text() == "Ads").actions()
             if action.text() == "Run commercial"
         )
 

@@ -33,6 +33,8 @@ TWITCH_SCOPES = (
     "channel:manage:predictions",
     "channel:read:hype_train",
     "moderator:read:shield_mode",
+    "moderator:manage:shield_mode",
+    "clips:edit",
 )
 
 TWITCH_BOT_SCOPES = (

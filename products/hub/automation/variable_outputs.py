@@ -12,6 +12,7 @@ from products.hub.automation.variable_registry import (
     validate_variable_name,
 )
 from products.hub.twitch.engagement import ENGAGEMENT_OUTPUTS
+from products.hub.twitch.general_catalog import GENERAL_OUTPUTS
 
 
 OUTPUT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -172,6 +173,7 @@ def _output_availability(task_type: str) -> VariableAvailability:
 
 
 STATIC_OUTPUTS = {
+    **GENERAL_OUTPUTS,
     **ENGAGEMENT_OUTPUTS,
     "twitch.resolve_user": ("target_user_id", "target_login", "target_display_name", "account_created_at", "user_lookup_status"),
     "twitch.get_stream_information": ("stream_status", "is_live", "stream_started_at", "stream_title", "stream_category", "stream_id", "stream_viewers", "stream_game_id"),
@@ -274,6 +276,13 @@ def _output_type(
     config: Mapping[str, object],
 ) -> VariableDataType:
     normalized = task_type.strip().casefold()
+    if normalized == "twitch.get_hype_train_status":
+        if name.endswith("_active"):
+            return VariableDataType.BOOLEAN
+        if any(name.endswith(f"_{key}") for key in ("level", "progress", "goal", "total")):
+            return VariableDataType.INTEGER
+        if name.endswith("_at"):
+            return VariableDataType.DATETIME
     if normalized in ENGAGEMENT_OUTPUTS:
         if name.endswith("_at"):
             return VariableDataType.DATETIME

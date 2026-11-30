@@ -57,6 +57,8 @@ class TwitchHelixClient:
     SHOUTOUTS_URL = "https://api.twitch.tv/helix/chat/shoutouts"
     RAIDS_URL = "https://api.twitch.tv/helix/raids"
     CLIPS_URL = "https://api.twitch.tv/helix/clips"
+    SHIELD_MODE_URL = "https://api.twitch.tv/helix/moderation/shield_mode"
+    HYPE_TRAIN_STATUS_URL = "https://api.twitch.tv/helix/hypetrain/status"
     POLLS_URL = "https://api.twitch.tv/helix/polls"
     PREDICTIONS_URL = "https://api.twitch.tv/helix/predictions"
     CUSTOM_REWARDS_URL = (
@@ -122,6 +124,38 @@ class TwitchHelixClient:
             request = Request(url, body.encode("utf-8"), headers, method=method)
         # An interrupted write may already have been applied by Twitch.
         return self._read_json(request, attempts=1)
+
+    def set_shield_mode(self, broadcaster_id, moderator_id, enabled, token):
+        query = urlencode({"broadcaster_id": broadcaster_id, "moderator_id": moderator_id})
+        headers = {**self._headers(token), "Content-Type": "application/json"}
+        return self._read_json(Request(
+            f"{self.SHIELD_MODE_URL}?{query}", headers=headers,
+            data=json.dumps({"is_active": enabled}).encode(), method="PUT",
+        ), attempts=1)
+
+    def create_clip(self, broadcaster_id, token, *, title="", duration=None):
+        query = {"broadcaster_id": broadcaster_id}
+        if title:
+            query["title"] = title
+        if duration is not None:
+            query["duration"] = duration
+        return self._read_json(Request(
+            f"{self.CLIPS_URL}?{urlencode(query)}", data=b"",
+            headers=self._headers(token), method="POST",
+        ), attempts=1)
+
+    def get_clip_by_id(self, clip_id, token):
+        """Make a short, single read to see whether an accepted clip is now available."""
+        query = urlencode({"id": clip_id})
+        return self._read_json(Request(
+            f"{self.CLIPS_URL}?{query}", headers=self._headers(token),
+        ), timeout=3, attempts=1)
+
+    def get_hype_train_status(self, broadcaster_id, token):
+        query = urlencode({"broadcaster_id": broadcaster_id})
+        return self._read_json(Request(
+            f"{self.HYPE_TRAIN_STATUS_URL}?{query}", headers=self._headers(token),
+        ))
 
     def _get_paginated(
         self,
@@ -618,7 +652,7 @@ class TwitchHelixClient:
                 data=json.dumps(settings).encode("utf-8"),
                 headers=headers,
                 method="PATCH",
-            )
+            ), attempts=1
         )
 
     def update_channel_role(
@@ -662,7 +696,8 @@ class TwitchHelixClient:
         )
         url = f"{self.RAIDS_URL}?{query}"
         payload = self._read_json(
-            Request(url, data=b"", headers=self._headers(token), method="POST")
+            Request(url, data=b"", headers=self._headers(token), method="POST"),
+            attempts=1,
         )
         records = payload.get("data", [])
         if (
@@ -696,11 +731,16 @@ class TwitchHelixClient:
         moderator_id: str,
         message: str,
         token: TwitchToken,
+        *,
+        color: str = "primary",
     ) -> None:
         url = f"{self.ANNOUNCEMENTS_URL}?{urlencode({'broadcaster_id': broadcaster_id, 'moderator_id': moderator_id})}"
         headers = self._headers(token)
         headers["Content-Type"] = "application/json"
-        body = json.dumps({"message": message[:500]}).encode("utf-8")
+        values = {"message": message[:500]}
+        if color != "primary":
+            values["color"] = color
+        body = json.dumps(values).encode("utf-8")
         with urlopen(
             Request(url, data=body, headers=headers, method="POST"),
             timeout=15,
@@ -844,7 +884,7 @@ class TwitchHelixClient:
     def update_channel_information(
         self,
         broadcaster_id: str,
-        values: dict[str, str],
+        values: dict[str, Any],
         token: TwitchToken,
     ) -> None:
         allowed = {
@@ -852,6 +892,10 @@ class TwitchHelixClient:
             for key, value in values.items()
             if key in {"title", "game_id"} and str(value).strip()
         }
+        allowed.update({
+            key: value for key, value in values.items()
+            if key in {"tags", "broadcaster_language", "content_classification_labels"}
+        })
         if not allowed:
             raise ValueError("Choose a stream title or category to update.")
         headers = self._headers(token)
@@ -1091,7 +1135,7 @@ class TwitchHelixClient:
                 data=json.dumps(values).encode("utf-8"),
                 headers=headers,
                 method=method,
-            )
+            ), attempts=1
         )
         rewards = payload.get("data", [])
         if not isinstance(rewards, list) or not rewards:

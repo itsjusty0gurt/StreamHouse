@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from secrets import token_hex
-from threading import Event, Thread
+from threading import Event, Lock, Thread
+from time import monotonic
 from urllib.error import HTTPError, URLError
 
 from products.hub.config.twitch import TWITCH_REDEMPTION_SCOPES
@@ -14,12 +15,15 @@ from shared.streamhouse_runtime.redaction import redact_secret_text
 from products.hub.twitch.eventsub import EventSubWebhookProcessor, LocalEventSubListener
 from products.hub.twitch.auth import TwitchAuthService, TwitchToken
 from products.hub.twitch.engagement import TwitchEngagementService
+from products.hub.twitch.general_actions import TwitchActionError, TwitchGeneralActions
 from products.hub.twitch.live import TwitchEventSubSocket, TwitchHelixClient
+from products.hub.twitch.raid_contract import RAID_COUNTDOWN_SECONDS, OutgoingRaidStartedEvent
 from products.hub.twitch.models import (
     TwitchChatNotice,
     TwitchCustomReward,
     TwitchEvent,
     TwitchEventDiagnostic,
+    TwitchEventTransport,
     TwitchMessage,
 )
 from products.hub.twitch.slash_commands import (
@@ -66,6 +70,10 @@ class TwitchService:
         self.engagement = TwitchEngagementService(
             lambda: self.helix, self._engagement_token
         )
+        self.general_actions = TwitchGeneralActions(self)
+        self._raid_lock = Lock()
+        self._raid_busy: set[str] = set()
+        self._pending_raids: dict[str, tuple[str, float]] = {}
         self.state = TwitchConnectionState.DISCONNECTED
         self._transport_health = TwitchTransportHealth()
         self.channel = ""
@@ -76,7 +84,7 @@ class TwitchService:
             on_revocation=self._receive_revocation,
             on_diagnostic=self._receive_diagnostic,
             on_notification=self._receive_notification,
-            on_bus_event=self._publish_bus_event,
+            on_bus_event=self._dispatch_bus_event,
         )
         self.local_listener = LocalEventSubListener(self.webhook_processor)
         self.live_socket: TwitchEventSubSocket | None = None
@@ -215,7 +223,7 @@ class TwitchService:
             on_diagnostic=self._receive_diagnostic,
             on_revocation=self._receive_revocation,
             on_error=self._receive_live_error,
-            on_bus_event=self._publish_bus_event,
+            on_bus_event=self._dispatch_bus_event,
             on_reconnecting=self._receive_live_reconnecting,
             on_reconnected=self._receive_live_reconnected,
         )
@@ -240,7 +248,7 @@ class TwitchService:
                 on_diagnostic=self._receive_diagnostic,
                 on_revocation=self._receive_revocation,
                 on_error=self._receive_activity_error,
-                on_bus_event=self._publish_bus_event,
+                on_bus_event=self._dispatch_bus_event,
                 on_reconnecting=self._receive_activity_reconnecting,
                 on_reconnected=self._receive_activity_reconnected,
             )
@@ -737,10 +745,11 @@ class TwitchService:
         values: dict[str, object],
     ) -> TwitchCustomReward:
         broadcaster_id, token = self._broadcaster_credentials()
-        result = self.helix.update_custom_reward(
-            broadcaster_id, reward_id, values, token
-        )
+        result = self._update_reward_record(broadcaster_id, token, reward_id, values)
         return TwitchCustomReward.from_dict(result, manageable=True)
+
+    def _update_reward_record(self, broadcaster_id, token, reward_id, values):
+        return self.helix.update_custom_reward(broadcaster_id, reward_id, values, token)
 
     def delete_custom_reward(self, reward_id: str) -> None:
         broadcaster_id, token = self._broadcaster_credentials()
@@ -1000,12 +1009,12 @@ class TwitchService:
         )
         token = self.require_scope(scope, broadcaster_only=True)
         try:
-            self.helix.update_channel_role(
+            self.general_actions.role(
                 self.broadcaster_user_id,
+                token,
                 user_id,
                 role,
                 action in {"mod", "vip"},
-                token,
             )
         except (HTTPError, URLError, OSError, ValueError) as error:
             self._report_error(
@@ -1035,11 +1044,10 @@ class TwitchService:
         if settings is None:
             raise ValueError("Unsupported Twitch chat-mode action.")
         try:
-            self.helix.update_chat_settings(
+            self.general_actions.chat_settings(
                 self.broadcaster_user_id,
-                token.user_id,
-                settings,
                 token,
+                settings,
             )
         except (HTTPError, URLError, OSError, ValueError) as error:
             self._report_error(
@@ -1052,11 +1060,7 @@ class TwitchService:
     def start_raid(self, target_user_id: str) -> datetime | None:
         token = self.require_scope("channel:manage:raids", broadcaster_only=True)
         try:
-            return self.helix.start_raid(
-                self.broadcaster_user_id,
-                target_user_id,
-                token,
-            )
+            return self.request_raid(target_user_id, token.user_id, token)
         except (HTTPError, URLError, OSError, ValueError) as error:
             self._report_error(
                 f"Twitch raid start failed: {error}",
@@ -1067,7 +1071,7 @@ class TwitchService:
     def cancel_raid(self) -> bool:
         token = self.require_scope("channel:manage:raids", broadcaster_only=True)
         try:
-            self.helix.cancel_raid(self.broadcaster_user_id, token)
+            self.request_raid_cancel(token.user_id, token)
         except (HTTPError, URLError, OSError, ValueError) as error:
             self._report_error(
                 f"Twitch raid cancellation failed: {error}",
@@ -1076,14 +1080,81 @@ class TwitchService:
             return False
         return True
 
+    def request_raid(self, target_id, broadcaster, token, *, cancellation=None, automation_target=None):
+        if not target_id or target_id == broadcaster:
+            raise TwitchActionError("Choose a different Twitch channel to raid.")
+        with self._raid_lock:
+            if broadcaster in self._raid_busy or self._pending_raids.get(broadcaster, ("", 0))[1] > monotonic():
+                raise TwitchActionError("An outgoing raid is already pending. Check Twitch before trying another.")
+            self._raid_busy.add(broadcaster)
+            self._pending_raids[broadcaster] = (target_id, float("inf"))
+        try:
+            def start():
+                timestamp = self.helix.start_raid(broadcaster, target_id, token)
+                if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
+                    raise ValueError("Twitch did not confirm the raid start time.")
+                return timestamp
+
+            try:
+                created_at = self.general_actions._write(broadcaster, token, start, cancellation)
+            except TwitchActionError as error:
+                with self._raid_lock:
+                    if broadcaster in self._pending_raids:
+                        if error.status in {"unknown", "unverified", "http_409"}:
+                            self._pending_raids[broadcaster] = (target_id, monotonic() + RAID_COUNTDOWN_SECONDS)
+                        else:
+                            self._pending_raids.pop(broadcaster)
+                raise
+            with self._raid_lock:
+                if broadcaster not in self._pending_raids:
+                    raise TwitchActionError("Twitch accepted the raid, but the pending countdown is no longer active.", "unverified")
+                self._pending_raids[broadcaster] = (target_id, monotonic() + RAID_COUNTDOWN_SECONDS)
+        finally:
+            with self._raid_lock:
+                self._raid_busy.discard(broadcaster)
+                if self._pending_raids.get(broadcaster, ("", 0))[1] == float("inf"):
+                    self._pending_raids[broadcaster] = (target_id, monotonic() + RAID_COUNTDOWN_SECONDS)
+        if automation_target is not None:
+            Events.emit("twitch_automation_raid_started", event=OutgoingRaidStartedEvent(
+                started_at=created_at, countdown_seconds=RAID_COUNTDOWN_SECONDS,
+                source_id=broadcaster, source_login=token.login,
+                source_name=self.broadcaster_display_name,
+                target_id=target_id, target_login=str(automation_target.get("login", "")),
+                target_name=str(automation_target.get("display_name", "")), viewers=0,
+            ))
+        return created_at
+
+    def request_raid_cancel(self, broadcaster, token, *, cancellation=None, automation=False):
+        with self._raid_lock:
+            if broadcaster in self._raid_busy:
+                raise TwitchActionError("Wait for the current Twitch raid request to finish.")
+            if automation and self._pending_raids.get(broadcaster, ("", 0))[1] <= monotonic():
+                raise TwitchActionError("There is no eligible pending outgoing raid tracked by Hub.")
+            self._raid_busy.add(broadcaster)
+        try:
+            try:
+                self.general_actions._write(
+                    broadcaster, token, lambda: self.helix.cancel_raid(broadcaster, token), cancellation,
+                )
+            except TwitchActionError as error:
+                if error.status == "http_404":
+                    with self._raid_lock:
+                        self._pending_raids.pop(broadcaster, None)
+                raise
+            with self._raid_lock:
+                self._pending_raids.pop(broadcaster, None)
+            Events.emit("twitch_raid_cancelled", broadcaster_id=broadcaster)
+        finally:
+            with self._raid_lock:
+                self._raid_busy.discard(broadcaster)
+
     def send_announcement(self, message: str) -> bool:
         token = self.require_scope("moderator:manage:announcements")
         try:
-            self.helix.send_chat_announcement(
+            self.general_actions.announcement(
                 self.broadcaster_user_id,
-                token.user_id,
-                message,
                 token,
+                message,
             )
         except (HTTPError, URLError, OSError, ValueError) as error:
             self._report_error(f"Twitch announcement failed: {error}", change_state=False)
@@ -1134,12 +1205,7 @@ class TwitchService:
         elif request.action == "clear":
             token = self.require_scope(command.required_scope)
             try:
-                self.helix.delete_chat_message(
-                    self.broadcaster_user_id,
-                    token.user_id,
-                    "",
-                    token,
-                )
+                self.general_actions.clear_chat(self.broadcaster_user_id, token)
                 success = True
             except (HTTPError, URLError, OSError, ValueError) as error:
                 self._report_error(f"Twitch chat clear failed: {error}", change_state=False)
@@ -1359,6 +1425,21 @@ class TwitchService:
             text = system_message or f"{chatter}: {notice_type.replace('_', ' ')}"
             return TwitchChatNotice(notice_type, text, now)
         return None
+
+    def _dispatch_bus_event(self, twitch_event: TwitchEvent) -> None:
+        if (
+            twitch_event.subscription_type == "channel.raid"
+            and twitch_event.transport is TwitchEventTransport.WEBSOCKET
+        ):
+            event = twitch_event.payload.get("event")
+            if isinstance(event, dict):
+                broadcaster = event.get("from_broadcaster_user_id")
+                target = event.get("to_broadcaster_user_id")
+                if isinstance(broadcaster, str) and isinstance(target, str):
+                    with self._raid_lock:
+                        if self._pending_raids.get(broadcaster, ("", 0))[0] == target:
+                            self._pending_raids.pop(broadcaster)
+        self._publish_bus_event(twitch_event)
 
     @staticmethod
     def _publish_bus_event(twitch_event: TwitchEvent) -> None:

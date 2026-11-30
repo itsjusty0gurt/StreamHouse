@@ -377,6 +377,8 @@ class RaidPage(QWidget):
     GRID_HYSTERESIS = 24
     raid_event_received = Signal(object)
     raid_started = Signal(object)
+    automation_raid_received = Signal(object)
+    raid_cancelled_received = Signal(str)
 
     @classmethod
     def columns_for_width(cls, width: int, *, current: int = 0) -> int:
@@ -597,6 +599,12 @@ class RaidPage(QWidget):
             "twitch_event.channel.raid",
             self._raid_event_callback,
         )
+        self.automation_raid_received.connect(self._show_automation_raid)
+        self.raid_cancelled_received.connect(self._show_shared_cancellation)
+        self._automation_raid_callback = self._forward_automation_raid
+        self._raid_cancelled_callback = self._forward_raid_cancelled
+        Events.subscribe("twitch_automation_raid_started", self._automation_raid_callback)
+        Events.subscribe("twitch_raid_cancelled", self._raid_cancelled_callback)
         self._show_state("Open Raid to load followed channels that are live.")
 
     def activate(self) -> None:
@@ -1086,6 +1094,41 @@ class RaidPage(QWidget):
         if not self._shutting_down:
             self.raid_event_received.emit(twitch_event)
 
+    def _forward_automation_raid(self, event: OutgoingRaidStartedEvent) -> None:
+        if not self._shutting_down:
+            self.automation_raid_received.emit(event)
+
+    def _forward_raid_cancelled(self, broadcaster_id: str) -> None:
+        if not self._shutting_down:
+            self.raid_cancelled_received.emit(broadcaster_id)
+
+    @Slot(object)
+    def _show_automation_raid(self, event: object) -> None:
+        if (
+            self._shutting_down or not isinstance(event, OutgoingRaidStartedEvent)
+            or event.source_id != self.service.broadcaster_user_id
+        ):
+            return
+        candidate = next((row for row in self._candidates if row.user_id == event.target_id), None)
+        if candidate is None:
+            candidate = RaidCandidate(
+                event.target_id, event.target_login, event.target_name or event.target_login or event.target_id,
+                "", "", 0, None, "",
+            )
+        self._set_active_raid(candidate, event.started_at)
+        self._set_status(f"Raid countdown started for {candidate.display_name}.")
+        # Keep the existing Hub-derived Started trigger; the EventSub
+        # completion event is separate. Automation never opens a browser.
+        self.raid_started.emit(event)
+
+    @Slot(str)
+    def _show_shared_cancellation(self, broadcaster_id: str) -> None:
+        if (
+            not self._shutting_down and broadcaster_id == self.service.broadcaster_user_id
+            and (self._active_raid is not None or self._raid_confirmation_target is not None)
+        ):
+            self._clear_active_raid("Raid cancelled.")
+
     @Slot(object)
     def _handle_raid_event(self, twitch_event: object) -> None:
         if not isinstance(twitch_event, TwitchEvent):
@@ -1191,6 +1234,8 @@ class RaidPage(QWidget):
             "twitch_event.channel.raid",
             self._raid_event_callback,
         )
+        Events.unsubscribe("twitch_automation_raid_started", self._automation_raid_callback)
+        Events.unsubscribe("twitch_raid_cancelled", self._raid_cancelled_callback)
         self.countdown_timer.stop()
         self.raid_confirmation_timer.stop()
         self._active_raid = None

@@ -1219,6 +1219,15 @@ thread, and outputs stay in the existing execution context. The future
 Engagement page can use the same service. No engagement store or parallel
 EventSub producer exists.
 
+Pass 2B adapts the existing Twitch service and Helix paths through
+`general_actions.py` and `general_tasks.py`. Stream changes share the
+channel update path; reward state changes share management updates after an
+ownership read. Raid page and Automation calls share broadcaster-scoped
+pending Raid state in `TwitchService`. The page receives local initiation
+and cancellation state through queued Qt signals; only Twitch EventSub
+confirms completion. Hype Train status and clip results are published only
+in the current Automation execution context.
+
 ### Authentication
 
 `products/hub/twitch/auth.py` implements Twitch public-client Device Code OAuth.

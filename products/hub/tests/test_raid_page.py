@@ -12,9 +12,11 @@ from PySide6.QtCore import QSettings, QThread
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from products.hub.core.events import Events
 from products.hub.twitch.auth import TwitchToken
 from products.hub.twitch.live import TwitchEventSubSocket
 from products.hub.twitch.models import TwitchEvent, TwitchEventTransport
+from products.hub.twitch.raid_contract import OutgoingRaidStartedEvent
 from products.hub.twitch.service import TwitchService
 from products.hub.ui.raid_page import (
     RAID_COUNTDOWN_SECONDS,
@@ -103,6 +105,22 @@ class RaidPageTests(unittest.TestCase):
         worker = RaidCandidatesWorker(self.service, self.page._generation)
         self.page._load_workers.add(worker)
         self.page._load_completed(worker, self.page._generation, values)
+
+    def test_automation_raid_updates_page_and_uses_existing_started_signal(self) -> None:
+        started = QSignalSpy(self.page.raid_started)
+        event = OutgoingRaidStartedEvent(
+            self.now, RAID_COUNTDOWN_SECONDS, "channel-1", "streamer", "Streamer",
+            "target-2", "target", "Target", 0,
+        )
+        Events.emit("twitch_automation_raid_started", event=event)
+        self.assertEqual(started.count(), 1)
+        self.assertEqual(self.page._active_raid.candidate.user_id, "target-2")
+        self.url_opener.assert_not_called()
+        Events.emit("twitch_raid_cancelled", broadcaster_id="wrong-channel")
+        self.assertIsNotNone(self.page._active_raid)
+        Events.emit("twitch_raid_cancelled", broadcaster_id="channel-1")
+        self.assertIsNone(self.page._active_raid)
+        self.assertEqual(started.count(), 1)
         self.application.processEvents()
 
     def _outgoing_raid_event(

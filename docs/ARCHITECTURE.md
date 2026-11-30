@@ -167,6 +167,10 @@ Engagement page share that boundary; Twitch remains authoritative and Hub
 does not persist engagement records. Task adapters resolve inputs and
 publish root-execution Variables through Core. Helix task responses do not
 emit lifecycle events; the existing EventSub transport owns those.
+Pass 2B extends the same Twitch boundary for general-purpose actions,
+reusing existing chat, role, reward, and channel-update operations. The
+Twitch service owns the pending outgoing Raid guard shared by Automation
+and the Raid page; EventSub remains authoritative for raid completion.
 The [approved 0.4 roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
 places Engagement after the Twitch task expansions, then Stream Information
 in Core Live as platform contributions (separate from saved Channel

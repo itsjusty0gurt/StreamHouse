@@ -29,10 +29,12 @@ from products.hub.automation.variable_tasks import VARIABLE_MANAGEMENT_TASK_TYPE
 from products.hub.counters.tasks import COUNTER_TASK_LABELS
 from products.hub.obs_service.tasks import OBS_TASK_LABELS
 from products.hub.twitch.engagement import ENGAGEMENT_INPUTS, ENGAGEMENT_TASKS
+from products.hub.twitch.general_catalog import GENERAL_INPUTS, GENERAL_SCHEMAS, GENERAL_TASKS
 from products.hub.twitch.tasks import TWITCH_TASK_LABELS
 
 
 _SHORT_DESCRIPTIONS = {
+    **{key: task[3] for key, task in GENERAL_TASKS.items()},
     "twitch.create_poll": "Starts a Twitch Poll with ordered choices, a duration, and optional Channel Points voting.",
     "twitch.end_poll": "Terminates voting or archives a Twitch Poll in an eligible state.",
     "twitch.get_poll_information": "Looks up the current active, latest, or specified Twitch Poll.",
@@ -310,6 +312,7 @@ _SHORT_DESCRIPTIONS = {
 
 
 VARIABLE_INPUT_FIELDS: dict[str, tuple[str, ...]] = {
+    **GENERAL_INPUTS,
     **ENGAGEMENT_INPUTS,
     "core.http_request": ("url", "headers", "body"),
     "core.send_custom_event": ("event_name", "event_data"),
@@ -501,6 +504,10 @@ _HELP_TEXT = {
 
 
 _INPUT_HELP: dict[str, dict[str, str]] = {
+    **{
+        key: {field["key"]: field.get("placeholder") or field["label"] for field in fields}
+        for key, fields in GENERAL_SCHEMAS.items()
+    },
     **{
         key: {
             "mode": "Current never falls back to a historical item. Latest is read-only.",
@@ -856,6 +863,8 @@ _EXAMPLES = {
 
 
 def _requirements(task_type: str) -> tuple[str, ...]:
+    if task_type in GENERAL_TASKS:
+        return (f"Requires the Main / Broadcaster Account with {GENERAL_TASKS[task_type][2]}.",)
     if task_type in ENGAGEMENT_TASKS:
         _, family, action = ENGAGEMENT_TASKS[task_type]
         scope = f"channel:manage:{family}s"
