@@ -223,6 +223,11 @@ groups, and referenced tasks across stores. Writes use atomic JSON helpers and
 current-schema validation. Released old schemas enter isolated migrations;
 feature stores do not permanently dual-read old/current formats.
 
+Hub normally uses its existing native Qt preference store. An explicit
+`STREAMHOUSE_DATA_DIR` instead places Hub's Qt preferences in that profile's
+`hub-ui.ini`, without reading or copying native preferences. This is a
+per-launch override, not a migration.
+
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible
 data. Credentials, chat/message history, logs, diagnostics, and AI-owned data

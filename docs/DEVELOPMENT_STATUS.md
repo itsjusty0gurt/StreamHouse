@@ -74,6 +74,18 @@ general-task cases and one new Raid page regression. The full gate passed
 skips, or native exits). All 15 changed Python files compiled and Git diff
 checks passed. The historical native Qt crash remains unresolved.
 
+Pass 2B offline acceptance found two follow-up defects. Test Selected and
+Test Routine now describe all 14 new Twitch writes, plus the missing older
+Shoutout, Poll, and Prediction write warnings. No execution path changed.
+An explicit Hub `STREAMHOUSE_DATA_DIR` now isolates window, dock and other
+Hub Qt preferences in that folder's `hub-ui.ini`, without native fallback.
+The normal store and Streamhouse AI are unchanged. Manual acceptance of the
+revised package remains pending; no live Twitch writes were performed.
+The follow-up passed 325 focused tests and 84 subtests (38 new cases), and
+the uninterrupted full gate passed 1,927 tests and 501 subtests (exit 0,
+no failures, errors, skips, or native exits). Python compilation and Git
+diff checks passed.
+
 **Twitch Automation Pass 2A — complete and merged.** `develop` was
 fast-forwarded to the accepted implementation
 `95b3b241cd4e9eb7d56d0555e88449f0000d48e0`.

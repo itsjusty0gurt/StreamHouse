@@ -700,13 +700,21 @@ manually. See the official [Chat](https://dev.twitch.tv/docs/api/reference/chat/
 [Clips](https://dev.twitch.tv/docs/api/reference/clips/), and
 [Hype Train](https://dev.twitch.tv/docs/api/reference/hype-train/) contracts.
 
-**Offline acceptance:** Run the isolated build with a fresh
-`STREAMHOUSE_DATA_DIR` and stay signed out. Check all 15 new tasks and the
-existing Twitch tasks in the grouped menu. Configure an announcement, a
+**Offline acceptance:** In a fresh PowerShell window, set
+`$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass2B-" + [guid]::NewGuid())`
+and launch the isolated acceptance executable from that same window.
+Stay signed out of Twitch. Hub keeps Qt preferences in `hub-ui.ini` under
+that disposable folder; no native settings are read or copied. Use the same
+folder to reopen the test session; close the shell afterward so normal Hub
+launches do not inherit the override. Check all 15 new tasks and the existing
+Twitch tasks in the grouped menu. Configure an announcement, a
 single chat-mode change, tags/classification, roles, separate reward
 enable/pause actions, a Variable-based raid target, and the clip/Hype Train
-tasks. Save, reload and duplicate the routine. Verify signed-out
-authentication feedback and close Hub. Do not send real Twitch writes.
+tasks. Save, reload and duplicate the routine. In **Test Selected**, check
+that Clear Chat and other writes identify their real external effect, while
+Get Hype Train Status has no write warning. Test actions are live when signed
+in, not simulated. While still signed out, check the connection-required
+feedback and close Hub. Do not send real Twitch writes.
 
 ## Planned Hub channel workspace
 

@@ -910,6 +910,7 @@ def _getting_started_entries() -> tuple[WikiEntry, ...]:
                         "Routine = the automation being run.",
                         "Task = something the routine does.",
                         "Together: When this happens → do these things.",
+                        "Test Selected and Test Run are live: read the external-action warning before running a Twitch write. Use a signed-out test profile for offline acceptance.",
                     ),
                 ),
                 WikiSection(

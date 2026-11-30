@@ -1814,6 +1814,11 @@ described below.
 Qt application metadata and QSettings use organization `Streamhouse` with
 application names `Streamhouse Hub` and `Streamhouse AI`. Sally-era QSettings
 stores are not copied. Current window-state keys use product/domain names.
+For Hub only, an explicit `STREAMHOUSE_DATA_DIR` also selects
+`hub-ui.ini` in that profile for Qt preferences (window state, dock layout,
+and the Music Player auto-connect preference). These launches do not fall
+back to the native settings. With no override, the existing native settings
+remain in use; there is no migration or copying, and Streamhouse AI is unchanged.
 
 JSON stores use the shared `atomic_write_json()` / `load_validated_json()`
 boundary. A save is fully serialized to a uniquely named same-directory temp

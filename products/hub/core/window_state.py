@@ -13,13 +13,14 @@ from PySide6.QtWidgets import (
 )
 
 from products.hub.core.window_geometry import fit_window_to_screen
+from shared.streamhouse_runtime.qt_settings import HUB_APPLICATION_NAME, streamhouse_qsettings
 
 
 class WindowStateStore:
     """Persist and restore main-window geometry and dock placement."""
 
     def __init__(self, settings: QSettings | None = None) -> None:
-        self.settings = settings or QSettings()
+        self.settings = settings if settings is not None else streamhouse_qsettings(HUB_APPLICATION_NAME)
 
     def restore(self, window: QMainWindow) -> bool:
         geometry = self.settings.value("window/main_geometry")
