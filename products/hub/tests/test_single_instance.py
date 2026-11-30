@@ -280,12 +280,14 @@ class WindowsInstanceMutexTests(unittest.TestCase):
 
         successor = HubInstanceLock(self.root)
         self.assertTrue(successor.try_acquire())
-        diagnostics = DiagnosticsService(self.root)
-        try:
-            self.assertEqual(diagnostics.previous_shutdown, "Abnormal")
-        finally:
-            diagnostics.clean_shutdown()
-            successor.release()
+        # Inspect the marker without replacing the parent runner's fault handler.
+        with patch("products.hub.core.diagnostics.faulthandler"):
+            diagnostics = DiagnosticsService(self.root)
+            try:
+                self.assertEqual(diagnostics.previous_shutdown, "Abnormal")
+            finally:
+                diagnostics.clean_shutdown()
+                successor.release()
 
     def test_different_data_roots_have_independent_ownership(self) -> None:
         other_root = self.root / "other"

@@ -7,11 +7,12 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from threading import RLock, Thread
 from typing import Any
 
 from shared.streamhouse_runtime.logger import Logger
+from shared.streamhouse_runtime.loopback_http import LoopbackRequestHandler
 from products.hub.twitch.models import (
     TwitchEvent,
     TwitchEventDiagnostic,
@@ -323,10 +324,11 @@ class LocalEventSubListener:
         processor = self.processor
         max_body_size = self.MAX_BODY_SIZE
 
-        class EventSubRequestHandler(BaseHTTPRequestHandler):
+        class EventSubRequestHandler(LoopbackRequestHandler):
             def do_POST(self) -> None:
                 if self.path != "/eventsub":
                     self.send_error(404)
+                    self.finish_early_post(max_body_size=max_body_size)
                     return
 
                 try:

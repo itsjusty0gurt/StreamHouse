@@ -400,6 +400,131 @@ compilation and `git diff --check` passed. The causes of the historical
 `0xC0000005` access violation and wait/audio UI-marker failures remain unknown.
 Hub 0.4 stays in stabilization.
 
+**2026-11-29 — Native Windows test crash investigation: INCONCLUSIVE.**
+The November 28 integration run at `e646244` logged 528 of 1,738 tests
+passing before `0xC0000005`. The routine-deletion/scroll test had completed;
+`test_deleting_custom_queue_reassigns_routines_to_default` was active, but
+the log contains no Python stack, Qt lifetime warning, or evidence that queue
+deletion caused the crash. The subsequent uninterrupted integration retry
+passed 1,738 tests and 474 subtests. The earlier Account access violation,
+OBS application-type abort, MainWindow and Account-worker lifetime fixes, and
+Counters list-item fix do not establish a shared cause for this exit.
+
+At `f200213`, on Windows 11 build 26300 x64, Python 3.13.14, and
+PySide6/Qt 6.11.1, the headless test wrapper ran five focused attempts in
+order: queue deletion alone (1 test), the MainWindow class (270 tests,
+48 subtests), its original five-test sequence (5 tests), Automation queues
+(39 tests, 4 subtests), and MainWindow/OBS/Account/application lifecycle
+(25 tests, 4 subtests). All five exited 0. A single uninterrupted full run
+also passed the queue-deletion test and had no native exit: 1,737 passed,
+474 subtests passed, one failed, no errors or skips, pytest exit 1. The
+separate local EventSub `test_unknown_path_returns_404` got a socket abort
+(`WinError 10053`) instead of the expected HTTP error; it passed once in
+isolation. This does not turn the full run into a pass. The original log is
+unchanged; new test commands, ordering, environment, and exit codes are
+retained under `.test-tmp/qt-native-investigation-20261129/`.
+
+The scoped Windows Application/WER lookup found no matching Python event or
+dump. A two-test probe confirmed a diagnostic gap: the existing diagnostics
+hook test runs before MainWindow in the original suite and disables the
+process-wide Python fault handler during cleanup. The following queue test
+began with the handler disabled despite `PYTHONFAULTHANDLER=1` at startup.
+That can explain the missing traceback, not the access violation. The reviewed
+fixture closes MainWindow, delivers its deferred deletion before removing
+test data, and processes remaining events; the destruction assertions passed.
+Delayed Qt events or worker completions across fixtures and an earlier native
+fault are hypotheses, not findings. No production code or tests were changed.
+For the next bounded full run, use a process-scoped Windows debugger on the
+pytest Python process to capture the native stack and a minidump at a second-
+chance access violation, without changing system-wide crash settings.
+
+**2026-11-29 — Test infrastructure follow-up.** The diagnostics fixture now
+captures the runner's `faulthandler` state and replaces only the service's
+fault-handler dependency during in-process tests. The real runner handler,
+including its configured output, is never replaced or disabled. Cleanup
+releases service hooks and files before disposable storage is removed; the
+single-instance marker test also leaves the real handler alone. A subprocess
+regression covers enabled and disabled initial states, with both normal return
+and an injected Python exception. It caught the original leak, and the original
+two-test probe now reports the handler enabled before and after both tests.
+The native `0xC0000005` remains unresolved; the scoped debugger and minidump
+plan above still applies if it recurs.
+
+The local EventSub listener binds an ephemeral loopback port before starting
+its server thread and stops and joins the server after the request. The
+unknown-path branch sends a 404 and returns without reading the POST body;
+this is a possible connection-close timing factor, not an established cause
+of the prior `WinError 10053`. Three individual and three listener-class
+attempts, plus the validation case and module, passed without reproducing
+the socket abort. No EventSub behavior or expectation was changed. The
+intermittent failure stays open; logs are under
+`.test-tmp/qt-test-infrastructure-20261129/`.
+
+Final focused validation passed 380 test executions and 60 subtests across
+overlapping gates. Compilation and `git diff --check` passed. The uninterrupted
+full gate finished with 1,738 passes, 478 passing subtests, one failure, no
+errors or skips, and no native exit (pytest exit 1). The EventSub test passed.
+Instead, `test_unknown_protocol_version_has_clear_mismatch_error` in the AI
+protocol integration suite received `WinError 10053` while reading the HTTP
+status. The shared error code does not establish a shared root cause. The
+full-gate failure blocks integration; no commit, push, or merge was performed.
+
+**2026-11-29 — Loopback HTTP response-ordering blocker confirmed.** The
+unchanged EventSub 404 and AI protocol-mismatch 409 tests both passed alone,
+together, and in their respective classes and modules (five standard pytest
+runs; 33 test executions). The listeners bound separate ephemeral loopback
+ports, accepted requests, and tore down after the client had read the status.
+No listener-readiness, shared-port, or handler-exception failure was observed.
+
+Both production handlers send their early HTTP errors without reading the
+POST body. A temporary loopback trace kept the original tests, request bytes,
+handlers, and socket operations intact. Ordinary timing and a header-first
+schedule with the body sent before the response each passed twice (one run
+of both tests per schedule). When the original client body write was held
+until the accepted socket had actually closed, each server wrote its expected
+status, the two-byte client write returned, and the following status read
+raised `ConnectionAbortedError` (`WinError 10053`). Listener teardown had not
+yet begun. The probe used thread events, not sleeps or injected socket errors.
+This confirms a shared early-close failure mechanism under the reproduced
+ordering, but the original full-suite logs do not show their socket ordering.
+Commands and clean traces are under `.test-tmp/loopback-http-reliability-20261129/`.
+
+The fault-handler correction was preserved. Diagnostics/single-instance
+(28 tests, 4 subtests), queues (39/4), and Qt lifecycle (25/4) passed, as did
+compilation and `git diff --check`. The original two-test state-preservation
+result still applies to the unchanged test files. Production listener code
+and HTTP assertions are unchanged; a production response-lifecycle change
+needs review. Integration and a new full-suite run were stopped at this
+blocker. The native `0xC0000005` remains a separate, unresolved issue.
+
+**2026-11-29 — Bounded loopback HTTP early-close correction.** EventSub's
+unknown-path 404 and Streamhouse AI's unsupported-version 409 still send the
+same headers and bodies immediately. A small shared standard-library handler
+then flushes the response and discards only a well-framed, declared body of at
+most 1 MiB, with a one-second total deadline, before `socketserver` shuts down
+and closes the connection. Empty, invalid, ambiguous, and oversized framing
+does not enter the drain. The early reply is not replaced if the peer ends the
+body or times out. Both listeners also have a five-second socket idle timeout;
+successful requests do not enter the early drain. The connection is not reused
+after an early rejection. No routing, authentication, or protocol version changed.
+
+The permanent Windows regression holds the original two-byte POST body until
+either the old server closes the accepted socket or the corrected server starts
+the drain, after writing the response headers in either case. Both tests failed
+with `WinError 10053` at the status read before the fix and passed with the
+fix. Further coverage checks response content, malformed/oversized/zero body
+lengths, incomplete bodies and disconnects, a total drain deadline, a successful
+subsequent connection, and idle-client shutdown. Historical full-suite socket
+ordering is still unproven. The existing `faulthandler` fixture changes are
+preserved; the unrelated native `0xC0000005` remains unresolved. Evidence is
+under `.test-tmp/http-early-close-fix/`.
+
+Validation passed 71 focused tests and four subtests, plus the original
+two-test fault-handler sequence. The full regression completed uninterrupted:
+1,756 tests and 478 subtests passed, exit code 0, with no failures, errors,
+skips, or native exits. Python compilation and `git diff --check` passed.
+The correction awaits isolated packaged acceptance and integration.
+
 Core Automation Pass 2A is complete: Scheduled
 Time / Cron, Hotkey, Process Started, Process Stopped, and File Watcher all
 passed packaged manual acceptance. Scheduled Time / Cron now uses the

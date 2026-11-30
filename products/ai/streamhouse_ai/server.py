@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from time import monotonic
 from typing import Any
 
@@ -10,6 +10,7 @@ from products.ai.engine.providers import OllamaProvider
 from products.ai.engine.response_engine import ResponseDecisionEngine
 from products.ai.engine.test_report import AITestReportStore
 from products.ai.engine.training_store import TrainingStore
+from shared.streamhouse_runtime.loopback_http import LoopbackRequestHandler
 from shared.streamhouse_shared.protocol import (
     PROTOCOL_HEADER,
     PROTOCOL_VERSION,
@@ -214,7 +215,7 @@ def create_server(
 ) -> ThreadingHTTPServer:
     reasoning = service or StreamhouseAIService()
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(LoopbackRequestHandler):
         def do_POST(self) -> None:  # noqa: N802
             requested_version = self._requested_protocol_version()
             if requested_version is None:
@@ -227,6 +228,7 @@ def create_server(
                         )
                     },
                 )
+                self.finish_early_post()
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))

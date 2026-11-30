@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import faulthandler
 import json
 import logging
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
@@ -22,11 +25,22 @@ class DiagnosticsServiceTests(unittest.TestCase):
         # Diagnostics tests own an isolated logger session regardless of order.
         Logger.shutdown()
         self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.addCleanup(Logger.shutdown)
         self.root = Path(self.temporary.name)
 
-    def tearDown(self) -> None:
-        Logger.shutdown()
-        self.temporary.cleanup()
+        # Preserve the runner's complete fault-handler configuration. Python
+        # exposes the enabled flag, but not the output file or enable options.
+        original_fault_state = faulthandler.is_enabled()
+        self.addCleanup(
+            lambda: self.assertEqual(faulthandler.is_enabled(), original_fault_state)
+        )
+        # Only replace the service's module reference, never the runner's
+        # faulthandler functions. Subprocess tests still use the real handler.
+        self.enterContext(patch(
+            "products.hub.core.diagnostics.faulthandler",
+            SimpleNamespace(enable=lambda **_: None, disable=lambda: None),
+        ))
 
     def test_clean_and_abnormal_session_lifecycle(self) -> None:
         first = DiagnosticsService(self.root, process_checker=lambda _pid: False)
@@ -35,6 +49,7 @@ class DiagnosticsServiceTests(unittest.TestCase):
         first.clean_shutdown()
 
         clean = DiagnosticsService(self.root, process_checker=lambda _pid: False)
+        self.addCleanup(clean.clean_shutdown)
         self.assertEqual(clean.previous_shutdown, "Clean")
         previous_id = clean.session_id
 
@@ -193,6 +208,7 @@ class DiagnosticsServiceTests(unittest.TestCase):
 
     def test_python_hook_routes_cover_main_thread_worker_and_unraisable(self) -> None:
         diagnostics = DiagnosticsService(self.root)
+        self.addCleanup(diagnostics.clean_shutdown)
         diagnostics.install_exception_hooks()
         error = RuntimeError("boom")
         thread_args = Mock(
@@ -217,7 +233,56 @@ class DiagnosticsServiceTests(unittest.TestCase):
             diagnostics._handle_thread_exception(thread_args)
             diagnostics._handle_unraisable(unraisable_args)
         self.assertEqual(record.call_count, 3)
-        diagnostics.clean_shutdown()
+
+    def test_diagnostics_fixture_preserves_process_fault_handler_state(self) -> None:
+        code = textwrap.dedent("""\
+            import faulthandler
+            import sys
+            import threading
+            from unittest.mock import patch
+
+            from products.hub.core.diagnostics import DiagnosticsService
+            from products.hub.tests.test_diagnostics import DiagnosticsServiceTests
+
+            class FailingDiagnosticsCase(DiagnosticsServiceTests):
+                def exercise_exception_path(self):
+                    with patch.object(
+                        DiagnosticsService, '_handle_sys_exception',
+                        side_effect=RuntimeError('intentional test exception'),
+                    ):
+                        self.test_python_hook_routes_cover_main_thread_worker_and_unraisable()
+
+            initially_enabled = sys.argv[1] == 'enabled'
+            should_raise = sys.argv[2] == 'exception'
+            if initially_enabled:
+                faulthandler.enable()
+            else:
+                faulthandler.disable()
+            original_hooks = (sys.excepthook, threading.excepthook, sys.unraisablehook)
+            if should_raise:
+                result = FailingDiagnosticsCase('exercise_exception_path').run()
+                assert len(result.errors) == 1 and not result.failures, result.errors
+                assert 'intentional test exception' in result.errors[0][1], result.errors
+            else:
+                result = DiagnosticsServiceTests(
+                    'test_python_hook_routes_cover_main_thread_worker_and_unraisable'
+                ).run()
+                assert result.wasSuccessful(), (result.failures, result.errors)
+            assert faulthandler.is_enabled() == initially_enabled, 'fault handler leaked'
+            assert (sys.excepthook, threading.excepthook, sys.unraisablehook) == original_hooks
+            """)
+        for state in ("enabled", "disabled"):
+            for path in ("success", "exception"):
+                with self.subTest(state=state, path=path):
+                    result = subprocess.run(
+                        [sys.executable, "-c", code, state, path],
+                        cwd=Path(__file__).resolve().parents[3],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_worker_and_unraisable_hooks_write_crash_artifacts(self) -> None:
         diagnostics = DiagnosticsService(self.root)
