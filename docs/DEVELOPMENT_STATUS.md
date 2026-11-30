@@ -523,7 +523,15 @@ Validation passed 71 focused tests and four subtests, plus the original
 two-test fault-handler sequence. The full regression completed uninterrupted:
 1,756 tests and 478 subtests passed, exit code 0, with no failures, errors,
 skips, or native exits. Python compilation and `git diff --check` passed.
-The correction awaits isolated packaged acceptance and integration.
+Manual offline acceptance passed for the isolated Windows build from
+`4801c31338ebeb5b79ccacbaa0b7d8b4404b139d` (product and file version
+`0.3.0-alpha`). Final integration validation passed 71 focused tests and four
+subtests; the full suite passed 1,756 tests and 478 subtests in one uninterrupted
+run, with exit code 0 and no failures, errors, skips, or native exits. Python
+compilation and `git diff --check` passed. `develop` was fast-forwarded to the
+accepted commit and pushed. The deterministic `WinError 10053` cases are
+corrected; the historical socket ordering is still unproven, and the historical
+native `0xC0000005` remains unresolved.
 
 Core Automation Pass 2A is complete: Scheduled
 Time / Cron, Hotkey, Process Started, Process Stopped, and File Watcher all
