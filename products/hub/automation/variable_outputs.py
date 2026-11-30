@@ -11,6 +11,7 @@ from products.hub.automation.variable_registry import (
     VariableDefinition,
     validate_variable_name,
 )
+from products.hub.twitch.engagement import ENGAGEMENT_OUTPUTS
 
 
 OUTPUT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -171,6 +172,7 @@ def _output_availability(task_type: str) -> VariableAvailability:
 
 
 STATIC_OUTPUTS = {
+    **ENGAGEMENT_OUTPUTS,
     "twitch.resolve_user": ("target_user_id", "target_login", "target_display_name", "account_created_at", "user_lookup_status"),
     "twitch.get_stream_information": ("stream_status", "is_live", "stream_started_at", "stream_title", "stream_category", "stream_id", "stream_viewers", "stream_game_id"),
     "twitch.get_follow_relationship": ("is_following", "followed_at", "follow_status", "channel_display_name"),
@@ -272,6 +274,11 @@ def _output_type(
     config: Mapping[str, object],
 ) -> VariableDataType:
     normalized = task_type.strip().casefold()
+    if normalized in ENGAGEMENT_OUTPUTS:
+        if name.endswith("_at"):
+            return VariableDataType.DATETIME
+        if name.endswith("_tied"):
+            return VariableDataType.BOOLEAN
     if normalized == "core.http_request":
         return {
             "status": VariableDataType.INTEGER, "success": VariableDataType.BOOLEAN,

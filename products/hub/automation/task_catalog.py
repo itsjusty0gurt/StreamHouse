@@ -28,10 +28,19 @@ from products.hub.automation.task_config import COUNTER_SCOPE_OPTIONS
 from products.hub.automation.variable_tasks import VARIABLE_MANAGEMENT_TASK_TYPES
 from products.hub.counters.tasks import COUNTER_TASK_LABELS
 from products.hub.obs_service.tasks import OBS_TASK_LABELS
+from products.hub.twitch.engagement import ENGAGEMENT_INPUTS, ENGAGEMENT_TASKS
 from products.hub.twitch.tasks import TWITCH_TASK_LABELS
 
 
 _SHORT_DESCRIPTIONS = {
+    "twitch.create_poll": "Starts a Twitch Poll with ordered choices, a duration, and optional Channel Points voting.",
+    "twitch.end_poll": "Terminates voting or archives a Twitch Poll in an eligible state.",
+    "twitch.get_poll_information": "Looks up the current active, latest, or specified Twitch Poll.",
+    "twitch.create_prediction": "Starts a Twitch Prediction with ordered outcomes and an entry window.",
+    "twitch.lock_prediction": "Closes entries for an active Twitch Prediction without resolving it.",
+    "twitch.resolve_prediction": "Resolves an active or locked Twitch Prediction using a selected winning outcome.",
+    "twitch.cancel_prediction": "Cancels an active or locked Twitch Prediction and returns points through Twitch.",
+    "twitch.get_prediction_information": "Looks up the current active or locked, latest, or specified Twitch Prediction.",
     "core.send_custom_event": "Queues a named event for every matching enabled Custom Event trigger.",
     "core.set_trigger_state": "Enables, disables, or toggles one trigger on the selected routine.",
     "core.log_message": "Writes resolved text to Hub logs at the selected severity.",
@@ -301,6 +310,7 @@ _SHORT_DESCRIPTIONS = {
 
 
 VARIABLE_INPUT_FIELDS: dict[str, tuple[str, ...]] = {
+    **ENGAGEMENT_INPUTS,
     "core.http_request": ("url", "headers", "body"),
     "core.send_custom_event": ("event_name", "event_data"),
     "core.log_message": ("message",),
@@ -491,6 +501,27 @@ _HELP_TEXT = {
 
 
 _INPUT_HELP: dict[str, dict[str, str]] = {
+    **{
+        key: {
+            "mode": "Current never falls back to a historical item. Latest is read-only.",
+            "identifier": f"A Twitch {family} ID or Variable, used only in Specific ID mode.",
+            **({"winner": "Enter the outcome ID, an unambiguous title, or a Variable. Duplicate titles require an ID."} if action == "resolve" else {}),
+            **({"end_status": "Terminate an active poll to stop voting; archive an eligible poll to hide it from chat."} if action == "end" else {}),
+        }
+        for key, (_, family, action) in ENGAGEMENT_TASKS.items() if action != "create"
+    },
+    "twitch.create_poll": {
+        "title": "One line, up to 60 characters.",
+        "choices": "Enter 2–5 titles in display order, one per line, up to 25 characters each.",
+        "duration": "Enter a whole number from 15 through 1800 seconds.",
+        "channel_points_voting_enabled": "Optional: allow additional votes with Channel Points.",
+        "channel_points_per_vote": "When enabled, enter a whole number from 1 through 1,000,000.",
+    },
+    "twitch.create_prediction": {
+        "title": "One line, up to 45 characters.",
+        "outcomes": "Enter 2–10 titles in display order, one per line, up to 25 characters each.",
+        "prediction_window": "Enter a whole number from 1 through 1800 seconds.",
+    },
     "core.http_request": {
         "url": "Use a non-secret HTTPS endpoint, or numeric loopback HTTP such as http://127.0.0.1:8765/status. Only the path can use Variables.",
         "method": "Choose GET, POST, PUT, PATCH, or DELETE.",
@@ -681,6 +712,14 @@ _INPUT_HELP: dict[str, dict[str, str]] = {
 
 
 _NOTES = {
+    **{
+        key: (
+            "Results are available only to later tasks in the same root execution. Ordered lists are newline-separated.",
+            "A current lookup never substitutes an ended item." if action == "get" else
+            "Hub does not retry an ambiguous Twitch write; check Twitch before trying again.",
+        )
+        for key, (_, _, action) in ENGAGEMENT_TASKS.items()
+    },
     "core.http_request": (
         "Outputs default to {automation.http_status}, {automation.http_body}, {automation.http_success}, and {automation.http_error}. They are scoped to the current execution.",
         "No redirects, authentication, cookies, URL query strings, or saved literal bodies. Do not put secrets in a URL path or a Variable you send.",
@@ -817,6 +856,12 @@ _EXAMPLES = {
 
 
 def _requirements(task_type: str) -> tuple[str, ...]:
+    if task_type in ENGAGEMENT_TASKS:
+        _, family, action = ENGAGEMENT_TASKS[task_type]
+        scope = f"channel:manage:{family}s"
+        if action == "get":
+            scope = f"channel:read:{family}s or {scope}"
+        return (f"Requires the Twitch broadcaster account with {scope}.",)
     if task_type.startswith("music."):
         return ("Requires the optional local Music Player connection and advertised command capability.",)
     if task_type.startswith("obs."):

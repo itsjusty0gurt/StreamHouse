@@ -13,6 +13,7 @@ from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.redaction import redact_secret_text
 from products.hub.twitch.eventsub import EventSubWebhookProcessor, LocalEventSubListener
 from products.hub.twitch.auth import TwitchAuthService, TwitchToken
+from products.hub.twitch.engagement import TwitchEngagementService
 from products.hub.twitch.live import TwitchEventSubSocket, TwitchHelixClient
 from products.hub.twitch.models import (
     TwitchChatNotice,
@@ -62,6 +63,9 @@ class TwitchService:
         self.auth = auth
         self.bot_auth = bot_auth
         self.helix = helix or TwitchHelixClient()
+        self.engagement = TwitchEngagementService(
+            lambda: self.helix, self._engagement_token
+        )
         self.state = TwitchConnectionState.DISCONNECTED
         self._transport_health = TwitchTransportHealth()
         self.channel = ""
@@ -664,6 +668,12 @@ class TwitchService:
             and isinstance(assets, dict)
         ):
             self.cheermote_assets = assets
+
+    def _engagement_token(self) -> TwitchToken | None:
+        token = self.auth.token if self.auth is not None else None
+        if token and self.broadcaster_user_id not in ("", token.user_id):
+            return None
+        return token
 
     def _broadcaster_credentials(self, required_scope: str = ""):
         token = self.auth.token if self.auth is not None else None

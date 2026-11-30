@@ -142,6 +142,7 @@ from products.hub.obs_service.triggers import (
 from products.hub.modules import AutomationSubpageRegistry, TriggerProviderRegistry
 from products.hub.soundboard.store import SoundboardStore
 from products.hub.twitch.commands import TwitchCommandTriggerStore
+from products.hub.twitch.engagement import ENGAGEMENT_TASKS
 from products.hub.twitch.tasks import SendTwitchChatMessageTask, TWITCH_TASK_LABELS
 from products.hub.twitch.automation_triggers import (
     ADS_TRIGGER_TYPES,
@@ -1579,6 +1580,17 @@ def _normalize_screenshot_save_path(
     return clean
 
 
+def _engagement_target(family: str, *, lookup: bool = False) -> tuple[dict[str, object], ...]:
+    active_label = "Current active or locked" if family == "Prediction" else "Current active"
+    modes = ((active_label, "current"), ("Specific ID", "id"))
+    if lookup:
+        modes += (("Latest (including ended)", "latest"),)
+    return (
+        {"key": "mode", "label": f"{family} selection", "kind": "choice", "default": "current", "choices": modes},
+        {"key": "identifier", "label": f"{family} ID", "kind": "text", "default": "", "placeholder": f"Paste a {family.lower()} ID or insert a Variable"},
+    )
+
+
 class TaskEditorDialog(QDialog):
     SOURCE_TRANSFORM_FIELD_MINIMUM_WIDTH = 180
     SOURCE_TRANSFORM_CONTENT_MINIMUM_WIDTH = 460
@@ -1632,6 +1644,30 @@ class TaskEditorDialog(QDialog):
             {"key": "target", "label": "Target User", "kind": "text", "default": "{user.id}", "required": True, "placeholder": "Twitch login, user ID, or Variable"},
         ),
         "twitch.get_stream_information": (),
+        "twitch.create_poll": (
+            {"key": "title", "label": "Poll title", "kind": "text", "required": True, "placeholder": "Up to 60 characters"},
+            {"key": "choices", "label": "Choices", "kind": "multiline", "required": True, "placeholder": "2–5 choices in display order, one per line (up to 25 characters each)"},
+            {"key": "duration", "label": "Duration (seconds)", "kind": "text", "default": "60", "required": True, "placeholder": "15–1800 or a Variable"},
+            {"key": "channel_points_voting_enabled", "label": "", "kind": "bool", "default": False, "text": "Allow extra votes with Channel Points"},
+            {"key": "channel_points_per_vote", "label": "Points per extra vote", "kind": "text", "default": "100", "placeholder": "1–1,000,000 or a Variable"},
+        ),
+        "twitch.end_poll": (
+            *_engagement_target("Poll"),
+            {"key": "end_status", "label": "Operation", "kind": "choice", "default": "TERMINATED", "choices": (("Terminate voting (keep results visible)", "TERMINATED"), ("Archive (hide the poll from chat)", "ARCHIVED"))},
+        ),
+        "twitch.get_poll_information": _engagement_target("Poll", lookup=True),
+        "twitch.create_prediction": (
+            {"key": "title", "label": "Prediction title", "kind": "text", "required": True, "placeholder": "Up to 45 characters"},
+            {"key": "outcomes", "label": "Outcomes", "kind": "multiline", "required": True, "placeholder": "2–10 outcomes in display order, one per line (up to 25 characters each)"},
+            {"key": "prediction_window", "label": "Entry window (seconds)", "kind": "text", "default": "60", "required": True, "placeholder": "1–1800 or a Variable"},
+        ),
+        "twitch.lock_prediction": _engagement_target("Prediction"),
+        "twitch.resolve_prediction": (
+            *_engagement_target("Prediction"),
+            {"key": "winner", "label": "Winning outcome", "kind": "text", "required": True, "placeholder": "Outcome ID, exact title, or Variable"},
+        ),
+        "twitch.cancel_prediction": _engagement_target("Prediction"),
+        "twitch.get_prediction_information": _engagement_target("Prediction", lookup=True),
         "twitch.get_follow_relationship": (
             {"key": "user_id", "label": "Target user ID", "kind": "text", "default": "{automation.target_user_id}", "required": True},
         ),
@@ -2171,6 +2207,7 @@ class TaskEditorDialog(QDialog):
             form.addRow(QLabel("Stops all audio started by Hub routines. Other apps are unaffected."))
         elif not schema:
             form.addRow(QLabel("This task provider has no editable settings."))
+        engagement_rows = {}
         for spec in schema:
             key, kind = str(spec["key"]), str(spec["kind"])
             value = values.get(key, spec.get("default"))
@@ -2179,8 +2216,23 @@ class TaskEditorDialog(QDialog):
                 widget.setMinimumWidth(self.SOURCE_TRANSFORM_FIELD_MINIMUM_WIDTH)
             fields[key] = widget
             row_widget = self._with_variable_picker(key, widget, row_widget)
+            if task_type in ENGAGEMENT_TASKS:
+                engagement_rows[key] = row_widget
             form.addRow(str(spec.get("label", "")), row_widget)
         self.field_widgets[task_type] = fields
+        if task_type in ENGAGEMENT_TASKS:
+            if "mode" in fields:
+                selector = fields["mode"]
+                identifier = engagement_rows["identifier"]
+                identifier.setEnabled(selector.currentData() == "id")
+                selector.currentIndexChanged.connect(
+                    lambda: identifier.setEnabled(selector.currentData() == "id")
+                )
+            if "channel_points_voting_enabled" in fields:
+                checkbox = fields["channel_points_voting_enabled"]
+                cost = engagement_rows["channel_points_per_vote"]
+                cost.setEnabled(checkbox.isChecked())
+                checkbox.toggled.connect(cost.setEnabled)
         if task_type in {"core.http_request", "core.keyboard_press"}:
             hint = QLabel(
                 "Use a non-secret URL without a query string. No credentials or redirects. "
@@ -2989,6 +3041,11 @@ class TaskEditorDialog(QDialog):
             ):
                 raise ValueError(f"{spec.get('label', key)} is required.")
             config[key] = value
+        if task_type in ENGAGEMENT_TASKS:
+            if config.get("mode") == "id" and not config.get("identifier"):
+                raise ValueError("Enter a specific Twitch ID or a Variable.")
+            if config.get("channel_points_voting_enabled") and not config.get("channel_points_per_vote"):
+                raise ValueError("Enter the cost per extra vote or a Variable.")
         if task_type == "core.logic_random_choice" and not config.get("choices"):
             raise ValueError("Add at least one weighted choice and select its routine.")
         if (
@@ -7027,6 +7084,13 @@ class AutomationPage(QWidget):
             variables_menu = None
             logic_menu = None
             files_menu = None
+            engagement_menus = {}
+            if service_name == "Twitch":
+                for family, title in (("poll", "Polls"), ("prediction", "Predictions")):
+                    submenu = QMenu(title, service_menu)
+                    service_menu.addMenu(submenu)
+                    service_menu._streamhouse_task_submenus.append(submenu)
+                    engagement_menus[family] = submenu
             if service_name == "Core":
                 scripts_menu = QMenu("Scripts", service_menu)
                 service_menu.addMenu(scripts_menu)
@@ -7063,6 +7127,8 @@ class AutomationPage(QWidget):
                         )
                     )
                 )
+                if task_type in ENGAGEMENT_TASKS:
+                    target_menu = engagement_menus[ENGAGEMENT_TASKS[task_type][1]]
                 if task_type == "twitch.run_commercial":
                     duration_menu = QMenu(label, service_menu)
                     for seconds in (30, 60, 90, 180):

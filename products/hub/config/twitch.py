@@ -28,7 +28,9 @@ TWITCH_SCOPES = (
     "bits:read",
     "channel:manage:redemptions",
     "channel:read:polls",
+    "channel:manage:polls",
     "channel:read:predictions",
+    "channel:manage:predictions",
     "channel:read:hype_train",
     "moderator:read:shield_mode",
 )

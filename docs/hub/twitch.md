@@ -565,12 +565,76 @@ operation to every selected scope. Thus `!counterset 4.5` plus Set value `{comma
 `!coffee 0.5` plus Increase amount `{command.data}` are ordinary composed
 automations, not hardcoded Counter commands.
 
+## Poll and Prediction Automation (Pass 2A)
+
+Use **Automation → Add Task → Twitch → Polls** or **Predictions**. Enter
+choice/outcome titles one per line in display order. Title, list entries,
+durations, point cost, IDs and the winning outcome support the Variable Picker
+where applicable. Twitch owns the records. Hub stores only the routine
+configuration, not a copy of Poll or Prediction data.
+
+| Task | ID | Configuration |
+| --- | --- | --- |
+| Create Poll | `twitch.create_poll` | Title up to 60 characters; 2–5 choices up to 25 characters each; 15–1800 seconds. Optional extra Channel Points votes cost 1–1,000,000 points each. |
+| End Poll | `twitch.end_poll` | Current active Poll or specific ID. Terminate stops voting and leaves results visible; Archive hides an eligible Poll from chat. Use an explicit ID to archive a completed or terminated Poll. |
+| Get Poll Information | `twitch.get_poll_information` | Specific ID, Current active, or Latest (may be ended). |
+| Create Prediction | `twitch.create_prediction` | Title up to 45 characters; 2–10 outcomes up to 25 characters each; 1–1800 second entry window. |
+| Lock Prediction | `twitch.lock_prediction` | Current or specific ID. Locks an active Prediction without settling it. |
+| Resolve Prediction | `twitch.resolve_prediction` | Current or specific ID; active or locked. Enter the winning outcome's ID or unambiguous title (case-insensitive). Duplicate titles require a stable outcome ID. |
+| Cancel Prediction | `twitch.cancel_prediction` | Current or specific ID; active or locked. Twitch handles point returns. No winner is selected. |
+| Get Prediction Information | `twitch.get_prediction_information` | Specific ID, Current active or locked, or Latest (may be ended). |
+
+**Authorization.** Writes need broadcaster `channel:manage:polls` or
+`channel:manage:predictions`. Reads accept the matching `channel:read:*` or
+`channel:manage:*` scope. Older broadcaster sessions keep existing
+permissions and may need reauthorization for writes. Hub never substitutes
+the bot account. See Twitch's official [Polls](https://dev.twitch.tv/docs/api/reference/polls/)
+and [Predictions](https://dev.twitch.tv/docs/api/reference/predictions/) API references.
+
+Current never substitutes an ended item. A current lookup checks up to five
+pages and reports an incomplete lookup rather than guessing beyond that
+limit. A task can fail if Twitch changes the item after lookup. Hub does not
+automatically retry a POST or PATCH. A rejected request reports an HTTP
+error; if a write's outcome is unknown or Twitch acknowledges a request
+but returns unusable data, check Twitch before retrying.
+
+**Outputs.** The following suffixes are prefixed with `automation.poll_`
+or `automation.prediction_`. They're available only to later tasks in the
+same root execution, and the next task for that family replaces them.
+On failure previous results are cleared; check the task result and lookup
+status. Ordered lists are newline-separated in Twitch's returned order;
+missing per-option totals are blank.
+
+| Family | Output suffixes |
+| --- | --- |
+| Both | `lookup_status`, `id`, `title`, `status`, `started_at` (Prediction creation time), `ended_at`, `summary`, `winner_id`, `winner_title` |
+| Poll | `choice_titles`, `choice_ids`, `vote_totals`, `channel_points_vote_totals`, `scheduled_end_at`, `tied` |
+| Prediction | `outcome_titles`, `outcome_ids`, `user_totals`, `channel_points_totals`, `locked_at`, `scheduled_lock_at` |
+
+Poll winners and ties are derived from complete, nonzero totals on a
+finished Poll. An active lead, tied vote, or unavailable result is not a
+winner. A Prediction winner comes from Twitch's resolved outcome, not
+from vote totals. Scheduled times are estimates derived from the
+reported start and window; actual lock/end timestamps appear only when
+Twitch supplies them. Existing EventSub triggers continue receiving Twitch
+lifecycle notifications; task responses never emit duplicates.
+
+**Offline acceptance (pending):** Start the isolated build with disposable
+settings and no Twitch sign-in. Open Automation, locate all eight tasks,
+reorder the list in a Create task, insert Variables in title and target fields,
+and save, duplicate, and reopen a routine. Verify Current and Latest are
+distinct in the read tasks, an explicit ID is editable only in Specific ID
+mode, and the cost is editable only when point voting is enabled. Try a
+test routine while signed out and check for the broadcaster sign-in
+message. Verify existing Twitch tasks are still listed, then close Hub.
+Authenticated live operations have not been tested; mock results are not
+live acceptance.
+
 ## Planned Hub channel workspace
 
 The planned **Twitch** structure is:
 
 - Overview
-- Stream Info
 - Chat
 - Analytics
 - Engagement
@@ -587,10 +651,11 @@ current tab list.
 
 ### Stream Info and overview
 
-Use **Stream Info**, not “Twitch Controls.” Native Hub controls should use
-documented Twitch APIs for fields such as title, category, tags, language,
-content classification labels, and branded-content status. OBS's Stream Info
-dock embeds Twitch's web dashboard; Hub instead should prefer native controls.
+Pass 4 puts **Stream Information** in the Core Live workspace, not a
+Twitch-only tab. Platform contributions should support title, category, tags,
+language and content classification through documented APIs, with room for
+future YouTube and Kick modules. This interface is distinct from persistent
+Channel Information. Hub should prefer native controls.
 Unsupported advanced settings may open Twitch's dashboard. Do not depend on
 undocumented Twitch dashboard requests.
 
@@ -601,19 +666,12 @@ rather than official Twitch analytics.
 
 ### Engagement
 
-Polls and Predictions belong under Engagement. Manual controls and automation
-should eventually share the same Twitch Service and Routine/Task provider
-architecture. Potential future task types are:
-
-- `twitch.create_poll`
-- `twitch.end_poll`
-- `twitch.create_prediction`
-- `twitch.lock_prediction`
-- `twitch.resolve_prediction`
-- `twitch.cancel_prediction`
-
-Repository inspection confirms that these task types are not currently
-registered with a Task provider; they are plans, not current capability.
+Pass 3 adds the dedicated Twitch Engagement page for Poll and Prediction
+management, progress and results, plus Hype Train monitoring. It follows Pass
+2B and reuses the service from Pass 2A for initial reads and writes. EventSub
+supplies updates and relevant lifecycle entries for Activity Feed, without
+ordinary progress flooding. See the
+[approved completion order](../STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order).
 
 ### Raids
 

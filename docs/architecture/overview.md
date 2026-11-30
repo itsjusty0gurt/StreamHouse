@@ -1211,6 +1211,14 @@ the Twitch Automation store and contextual Variable provider project each
 notification without changing persistence schemas. See [Twitch Automation
 events](../hub/twitch.md#automation-event-triggers).
 
+Poll and Prediction tasks use `products/hub/twitch/engagement.py`, composed
+by `TwitchService`, to validate inputs and lifecycle transitions and consume
+authoritative broadcaster Helix responses. `engagement_tasks.py` adapts
+that service to Core Automation: network operations run off the Qt GUI
+thread, and outputs stay in the existing execution context. The future
+Engagement page can use the same service. No engagement store or parallel
+EventSub producer exists.
+
 ### Authentication
 
 `products/hub/twitch/auth.py` implements Twitch public-client Device Code OAuth.

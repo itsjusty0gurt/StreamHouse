@@ -28,9 +28,9 @@
    authorization, recovery, and independent disconnect controls.
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
-8. **Immediate next steps:** tag and publish `v0.3.0-alpha` only after the
-   documented release and upgrade checklist is completed against the exact
-   release commit.
+8. **Immediate 0.4 step:** accept and integrate Twitch Automation Pass 2A
+   before starting Pass 2B. Separately, tag and publish `v0.3.0-alpha` only
+   after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
    [architecture](ARCHITECTURE.md), [0.3 foundation](architecture/hub-0.3-foundation.md),
    [implementation map](architecture/overview.md), and
@@ -50,21 +50,42 @@
 
 ## Active development focus
 
-**Hub 0.4 is now in bug-fixing and stabilization.** Further feature work
-(including Twitch/OBS Automation expansions and the Stream Information dock)
-is deferred until stabilization is complete or priorities explicitly change.
-The following are investigation priorities, not confirmed root causes:
+**Hub 0.4 Twitch feature development has resumed.** The approved
+[remaining roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
+supersedes the temporary stabilization-only freeze. Core Automation Passes
+1, 2A and 2B, Twitch Automation Pass 1, and the current stabilization
+corrections preceded this work. The order is Twitch Automation Pass 2A
+(Polls/Predictions), Pass 2B (general-purpose tasks), Pass 3 (Engagement and
+Activity Feed), Pass 4 (platform-contributed Stream Information in Core
+Live), final Twitch functional acceptance and feature freeze, then OBS
+development review. Passes 2B–4 have not started here.
 
-1. Live Counters refresh verification after the lifecycle correction, including
-   the Daily Yogurt redemption.
-2. Historical viewer-memory native crashes.
-3. Intermittent native Qt crashes not tied to a confirmed root cause.
-4. Remaining audio/UI blocking risks.
-5. Twitch reconnect and EventSub lifecycle verification.
-6. Dynamic and multi-monitor window resizing, including native mixed-DPI
-   monitor moves.
-7. Twitch Ad Manager reliability.
-8. Other confirmed regressions.
+**Twitch Automation Pass 2A — implemented, awaiting acceptance.**
+Eight registered tasks bring the executable Twitch catalog to 24, with no
+new triggers. Poll and Prediction reads/writes share a Twitch-owned service
+for later Engagement reuse; no new persisted data. See the [Twitch guide](hub/twitch.md#poll-and-prediction-automation-pass-2a)
+for inputs, scopes, outputs, failure handling and acceptance instructions.
+No authenticated Twitch writes were performed.
+
+Focused validation passed 224 tests and 39 subtests, including 66 new
+engagement cases. The final full gate passed 1,822 tests and 486 subtests
+in one uninterrupted process (exit 0; no failures, errors, skips or native
+exits). An earlier run was stopped deliberately before the final gate to
+include the truncated-response regression; it was not a native failure.
+All 10 changed Python files compiled and Git diff checks passed.
+
+**Latest user-confirmed stabilization acceptance:** the Automation queue
+correction resolved the responsiveness incident involving 109 simultaneous
+audio playback requests; Hub shrinks when moved to a smaller display and
+mixed-DPI/multi-monitor resizing passed. Broadcaster and bot sign-out and
+reauthorization both passed, connection/token behavior appeared stable
+across two recent streams, Counters worked live, and the HTTP early-close
+correction was accepted and integrated.
+
+**Still unverified or deferred:** live Ad Manager acceptance, forced Twitch
+token expiry, and recovery from an unexpected disconnect were not specifically
+demonstrated. Advertisement uncertainty remains in memory only. Historical
+native `0xC0000005` remains unresolved and is deferred unless it resurfaces.
 
 **Twitch Ad Manager reliability — Phase 1 (merged into `develop`).**
 The compact Live → Chat controls and remembered 30–180-second duration
@@ -329,8 +350,8 @@ Allow adding any valid Twitch username to an existing Counter, even if the
 viewer has never visited the channel. Resolve the username to a permanent
 Twitch user ID, default new entries to zero, and use that ID to prevent
 duplicates without overwriting an existing total. Searching Hub's known
-viewers may be offered as a convenience. This is backlog only; Hub 0.4
-remains in stabilization.
+viewers may be offered as a convenience. This remains backlog and is not
+part of the approved Twitch roadmap.
 
 **Qt test lifecycle, Phase 1 — accepted and integrated into `develop`.**
 The integrated Phase 1 commit is `09f4013bf7ca591de6d07e8b40bc2e12526d162a`
@@ -398,7 +419,6 @@ in one uninterrupted process, with zero failures, errors, skips, or native
 exits. The captured logs contained no Qt lifecycle warnings. Python
 compilation and `git diff --check` passed. The causes of the historical
 `0xC0000005` access violation and wait/audio UI-marker failures remain unknown.
-Hub 0.4 stays in stabilization.
 
 **2026-11-29 — Native Windows test crash investigation: INCONCLUSIVE.**
 The November 28 integration run at `e646244` logged 528 of 1,738 tests
@@ -919,11 +939,14 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Complete the public-Alpha release checklist against the exact release
+1. Complete packaged acceptance for Twitch Automation Pass 2A and integrate
+   it before starting Pass 2B. Follow the approved order through Twitch
+   functional acceptance before reviewing OBS work.
+2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
-2. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those
+3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those
    checks pass.
-3. Keep Modules-page work, user-controlled navigation ordering, and additional
+4. Keep Modules-page work, user-controlled navigation ordering, and additional
    provider Live panels outside the frozen 0.3 scope.
 
 ## Maintenance rules

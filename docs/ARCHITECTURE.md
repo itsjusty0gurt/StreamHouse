@@ -161,6 +161,17 @@ subscriptions only after a replacement session welcome. Transport diagnostics
 remain in Logs rather than Chat, and module stop or explicit sign-out prevents
 late recovery callbacks from reopening transports or restoring stale tokens.
 
+Twitch Automation Pass 2A places Poll and Prediction read/write contracts in
+the Twitch-owned `TwitchEngagementService`. Automation and the planned
+Engagement page share that boundary; Twitch remains authoritative and Hub
+does not persist engagement records. Task adapters resolve inputs and
+publish root-execution Variables through Core. Helix task responses do not
+emit lifecycle events; the existing EventSub transport owns those.
+The [approved 0.4 roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
+places Engagement after the Twitch task expansions, then Stream Information
+in Core Live as platform contributions (separate from saved Channel
+Information), before full Twitch acceptance and any OBS development review.
+
 ## Automation execution
 
 Custom Event dispatch is deferred into the existing Automation queue path;

@@ -252,3 +252,32 @@ The detailed open questions remain in
 5. **PROPOSED** — additional first-party modules and future products through Core contracts.
 
 This roadmap expresses direction, not release promises or dates.
+
+### Approved Hub 0.4 Twitch completion order
+
+The temporary stabilization-only feature freeze is lifted for this roadmap.
+Core Automation Passes 1, 2A and 2B, Twitch Automation Pass 1 (triggers and
+contextual Variables), and the current stabilization corrections are complete.
+
+1. **Twitch Automation Pass 2A — Polls and Predictions:** create, end and look
+   up Polls; create, lock, resolve, cancel and look up Predictions.
+2. **Twitch Automation Pass 2B — general-purpose tasks (planned):** Send
+   Announcement, Create Clip, Start Raid, Cancel Raid, Change Chat Settings,
+   Clear Chat, Update Stream Tags, Update Stream Language, Update Content
+   Classification, Manage Moderator, Manage VIP, Enable/Disable Channel Point
+   Reward, Pause/Resume Channel Point Reward, Set Shield Mode, and Get Hype
+   Train Status. Reward creation/deletion remain in dedicated management controls.
+3. **Twitch Pass 3 — Engagement (planned):** a dedicated Twitch page for Polls,
+   Predictions, progress and results, and Hype Train monitoring. Reuse the
+   Twitch services, load initial state and follow EventSub updates. Show
+   relevant lifecycle events in Activity Feed without flooding it with progress.
+4. **Twitch Pass 4 — Stream Information (planned):** a Core Live workspace
+   interface for title, category, tags, language and content classification
+   using platform contributions designed to admit YouTube and Kick later.
+   This is live information, separate from persistent Channel Information.
+5. **Final Twitch functional acceptance:** verify the completed module, fix
+   demonstrated defects, document limits, then freeze Twitch features for 0.4.
+6. **OBS development review:** begins only after Twitch completion.
+
+See [Development Status](DEVELOPMENT_STATUS.md) for the current position and
+[Twitch documentation](hub/twitch.md) for shipped and planned capabilities.

@@ -57,6 +57,8 @@ class TwitchHelixClient:
     SHOUTOUTS_URL = "https://api.twitch.tv/helix/chat/shoutouts"
     RAIDS_URL = "https://api.twitch.tv/helix/raids"
     CLIPS_URL = "https://api.twitch.tv/helix/clips"
+    POLLS_URL = "https://api.twitch.tv/helix/polls"
+    PREDICTIONS_URL = "https://api.twitch.tv/helix/predictions"
     CUSTOM_REWARDS_URL = (
         "https://api.twitch.tv/helix/channel_points/custom_rewards"
     )
@@ -104,6 +106,22 @@ class TwitchHelixClient:
         if not isinstance(value, dict):
             raise ValueError("Twitch returned an invalid API response.")
         return value
+
+    def engagement_request(
+        self, family: str, method: str, broadcaster_id: str, token: TwitchToken,
+        *, query: dict | None = None, fields: dict | None = None,
+    ) -> dict[str, Any]:
+        url = {"poll": self.POLLS_URL, "prediction": self.PREDICTIONS_URL}[family]
+        headers = self._headers(token)
+        if method == "GET":
+            url += "?" + urlencode({"broadcaster_id": broadcaster_id, **(query or {})})
+            request = Request(url, headers=headers)
+        else:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps({**(fields or {}), "broadcaster_id": broadcaster_id})
+            request = Request(url, body.encode("utf-8"), headers, method=method)
+        # An interrupted write may already have been applied by Twitch.
+        return self._read_json(request, attempts=1)
 
     def _get_paginated(
         self,
