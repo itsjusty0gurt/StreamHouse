@@ -259,9 +259,10 @@ The temporary stabilization-only feature freeze is lifted for this roadmap.
 Core Automation Passes 1, 2A and 2B, Twitch Automation Pass 1 (triggers and
 contextual Variables), and the current stabilization corrections are complete.
 
-1. **Twitch Automation Pass 2A — Polls and Predictions:** create, end and look
-   up Polls; create, lock, resolve, cancel and look up Predictions.
-2. **Twitch Automation Pass 2B — general-purpose tasks (planned):** Send
+1. **Twitch Automation Pass 2A — complete and merged:** create, end and look
+   up Polls; create, lock, resolve, cancel and look up Predictions. Offline
+   acceptance passed; authenticated live operations remain unverified.
+2. **Twitch Automation Pass 2B — general-purpose tasks (next, not started):** Send
    Announcement, Create Clip, Start Raid, Cancel Raid, Change Chat Settings,
    Clear Chat, Update Stream Tags, Update Stream Language, Update Content
    Classification, Manage Moderator, Manage VIP, Enable/Disable Channel Point

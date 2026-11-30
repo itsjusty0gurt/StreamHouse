@@ -619,16 +619,14 @@ reported start and window; actual lock/end timestamps appear only when
 Twitch supplies them. Existing EventSub triggers continue receiving Twitch
 lifecycle notifications; task responses never emit duplicates.
 
-**Offline acceptance (pending):** Start the isolated build with disposable
-settings and no Twitch sign-in. Open Automation, locate all eight tasks,
-reorder the list in a Create task, insert Variables in title and target fields,
-and save, duplicate, and reopen a routine. Verify Current and Latest are
-distinct in the read tasks, an explicit ID is editable only in Specific ID
-mode, and the cost is editable only when point voting is enabled. Try a
-test routine while signed out and check for the broadcaster sign-in
-message. Verify existing Twitch tasks are still listed, then close Hub.
-Authenticated live operations have not been tested; mock results are not
-live acceptance.
+**Integration and acceptance:** Pass 2A is merged into `develop`, bringing
+the Twitch Automation catalog to 24 executable tasks. Manual offline
+acceptance passed on the isolated Windows build from
+`95b3b241cd4e9eb7d56d0555e88449f0000d48e0` (product and file version
+`0.3.0-alpha`). Final integration passed 224 focused tests and 39 subtests,
+and 1,822 full-suite tests and 486 subtests in one uninterrupted run.
+Authenticated live Poll and Prediction operations remain unverified. No live
+Twitch writes were performed. The historical native Qt crash remains unresolved.
 
 ## Planned Hub channel workspace
 

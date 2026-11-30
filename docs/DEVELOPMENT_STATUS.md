@@ -28,8 +28,8 @@
    authorization, recovery, and independent disconnect controls.
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
-8. **Immediate 0.4 step:** accept and integrate Twitch Automation Pass 2A
-   before starting Pass 2B. Separately, tag and publish `v0.3.0-alpha` only
+8. **Next 0.4 step:** Twitch Automation Pass 2B, not yet started. Pass 2A
+   is accepted and integrated. Separately, tag and publish `v0.3.0-alpha` only
    after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
    [architecture](ARCHITECTURE.md), [0.3 foundation](architecture/hub-0.3-foundation.md),
@@ -60,19 +60,24 @@ Activity Feed), Pass 4 (platform-contributed Stream Information in Core
 Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. Passes 2B–4 have not started here.
 
-**Twitch Automation Pass 2A — implemented, awaiting acceptance.**
-Eight registered tasks bring the executable Twitch catalog to 24, with no
-new triggers. Poll and Prediction reads/writes share a Twitch-owned service
-for later Engagement reuse; no new persisted data. See the [Twitch guide](hub/twitch.md#poll-and-prediction-automation-pass-2a)
-for inputs, scopes, outputs, failure handling and acceptance instructions.
-No authenticated Twitch writes were performed.
+**Twitch Automation Pass 2A — complete and merged.** `develop` was
+fast-forwarded to the accepted implementation
+`95b3b241cd4e9eb7d56d0555e88449f0000d48e0`.
+The eight tasks bring the executable Twitch catalog to 24 with no new triggers:
+Create Poll, End Poll, Get Poll Information, Create Prediction, Lock Prediction,
+Resolve Prediction, Cancel Prediction, and Get Prediction Information.
+Poll and Prediction operations share a Twitch-owned service for later
+Engagement reuse; no new data is persisted. See the [Twitch guide](hub/twitch.md#poll-and-prediction-automation-pass-2a)
+for inputs, scopes, outputs, and failure handling.
 
-Focused validation passed 224 tests and 39 subtests, including 66 new
-engagement cases. The final full gate passed 1,822 tests and 486 subtests
-in one uninterrupted process (exit 0; no failures, errors, skips or native
-exits). An earlier run was stopped deliberately before the final gate to
-include the truncated-response regression; it was not a native failure.
-All 10 changed Python files compiled and Git diff checks passed.
+Manual offline acceptance passed on the isolated Windows build from that
+commit (product and file version `0.3.0-alpha`). Authenticated live Poll and
+Prediction operations remain unverified; no live Twitch writes were performed.
+On 2026-11-30, final integration focused validation passed 224 tests and
+39 subtests, including all 66 new engagement cases. The full gate passed
+1,822 tests and 486 subtests in one uninterrupted process (exit 0; no
+failures, errors, skips, or native exits). All 10 changed Python files compiled
+and Git diff checks passed. Historical native Qt instability remains unresolved.
 
 **Latest user-confirmed stabilization acceptance:** the Automation queue
 correction resolved the responsiveness incident involving 109 simultaneous
@@ -939,9 +944,9 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Complete packaged acceptance for Twitch Automation Pass 2A and integrate
-   it before starting Pass 2B. Follow the approved order through Twitch
-   functional acceptance before reviewing OBS work.
+1. Start Twitch Automation Pass 2B only when prompted. Follow the approved
+   order through Twitch functional acceptance and feature freeze before
+   reviewing OBS work.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those
