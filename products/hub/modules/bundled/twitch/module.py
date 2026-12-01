@@ -112,6 +112,7 @@ class TwitchModule:
         )
         self.service = TwitchService(auth=self.auth, bot_auth=self.bot_auth)
         self.ads_service = AdsService(self.service)
+        self._stream_information_panel = None
         self._engagement_activity = EngagementActivity()
         self.trigger_store: TwitchEventTriggerStore | None = None
         self.command_store: TwitchCommandTriggerStore | None = None
@@ -384,6 +385,17 @@ class TwitchModule:
                         factory=factory,
                     )
                 )
+            context.docks.register(
+                ModuleDockContribution(
+                    dock_id="twitch.stream-information",
+                    owner_module_id=TWITCH_MODULE_ID,
+                    title="Twitch Stream Information",
+                    default_area="right",
+                    visible_by_default=False,
+                    order=310,
+                    factory=self._create_stream_information_panel,
+                )
+            )
 
     def configure(self, context: ModuleContext) -> None:
         self._context = context
@@ -419,6 +431,9 @@ class TwitchModule:
         self.bot_auth.restore()
 
     def stop(self) -> None:
+        if self._stream_information_panel is not None:
+            self._stream_information_panel.shutdown()
+            self._stream_information_panel = None
         if not self._started:
             return
         self._started = False
@@ -470,8 +485,24 @@ class TwitchModule:
     def observe_activity(self, event: TwitchEvent) -> None:
         if not self._started:
             return
+        if self._stream_information_panel is not None and event.subscription_type == "channel.update":
+            self._stream_information_panel.observe_event(event)
         for automation_event in self._subscription_correlator.observe(event):
             self._publish_event(automation_event)
+
+    def _create_stream_information_panel(self, parent):
+        from products.hub.modules.bundled.twitch.stream_information_panel import TwitchStreamInformationPanel
+
+        self._stream_information_panel = TwitchStreamInformationPanel(self.service, parent)
+        return self._stream_information_panel
+
+    def update_stream_information_session(self, connected: bool | None = None) -> None:
+        panel = self._stream_information_panel
+        if panel is not None:
+            if connected is None:
+                panel.session_changed()
+            else:
+                panel.connection_changed(connected)
 
     def create_engagement_page(self, parent):
         from products.hub.modules.bundled.twitch.engagement_page import TwitchEngagementPage

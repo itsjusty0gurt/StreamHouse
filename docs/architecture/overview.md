@@ -1589,8 +1589,12 @@ Dashboard offers those actions without blocking startup.
 The Core-owned **Live** workspace embeds a `QMainWindow` dock host. Core owns
 dock registration, visibility, layout persistence/recovery, and reset. Enabled
 modules contribute only their provider-owned content widgets. Twitch contributes
-its existing Chat, Activity, Chatters, and Stream Status widgets without creating
-a second Twitch runtime or copied UI. Core Quick Actions persist stable routine
+Chat, Activity, Chatters, Stream Status, and an optional Stream Information
+dock without creating a second Twitch runtime. `twitch.stream-information`
+uses the existing contribution registry and stays hidden by default. The
+Twitch module owns the form, transient drafts, Helix operations, and
+EventSub reconciliation; future providers can supply their own panels.
+Core Quick Actions persist stable routine
 references in `automation/quick_actions.json` and invoke them through the normal
 `AutomationService` queue/execution path. Schema v2 keeps action order as an
 ordered list of stable action IDs, adds one global tile-size preset plus optional

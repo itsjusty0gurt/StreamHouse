@@ -87,7 +87,6 @@ Implementation mapping:
 The intended future structure of Hub's **Twitch** workspace is:
 
 - Overview
-- Stream Info
 - Chat
 - Analytics
 - Engagement (implemented and integrated)
@@ -108,20 +107,11 @@ every tab or control is implemented. Stream Health remains separate from
 Moderation: health reports connection and service conditions, while Moderation
 is for channel and viewer moderation.
 
-The planned **Stream Info** experience should prefer native Streamhouse
-controls backed by documented Twitch APIs. Candidate native fields include:
-
-- Title
-- Category
-- Tags
-- Language
-- Content classification labels
-- Branded-content status
-
-OBS's Stream Info dock embeds Twitch's own web dashboard rather than natively
-implementing every field. Hub should not copy that dependency model. Advanced
-settings that are not supported by documented Twitch APIs may open Twitch's
-dashboard; Hub should avoid undocumented Twitch dashboard requests.
+**Stream Information** is a provider-contributed panel in Core Live, separate
+from the saved Twitch Channel Information page. Twitch Pass 4 implements native
+title, category, tags, language, and content classification controls. Branded
+content is not part of Pass 4. Future YouTube and Kick modules can contribute
+their own panels without changing the Core host.
 
 Planned overview and dashboard items include stream uptime, follower count,
 estimated hours watched, and a stream health summary. Any hours-watched value

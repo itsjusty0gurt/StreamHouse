@@ -967,6 +967,19 @@ def _getting_started_entries() -> tuple[WikiEntry, ...]:
 def _twitch_entries() -> tuple[WikiEntry, ...]:
     return (
         WikiEntry(
+            "twitch:stream-information", "Twitch", "Stream Information",
+            "Edit published Twitch metadata from Live → Panels → Twitch Stream Information.",
+            (
+                WikiSection("Published values and drafts", (
+                    "Refresh checks Twitch without replacing unsaved edits. Apply Changes sends only edited fields and verifies them against Twitch.",
+                    "If Twitch changed an edited field first, compare the published values, then discard and re-enter the edits you still want.",
+                    "Manage Broadcast permission is required to edit. Category searches do not publish changes. Mature-Rated Games is assigned by Twitch.",
+                    "Saved links, schedules, rules, and server details still belong in Twitch → Channel Information.",
+                )),
+            ),
+            ("title", "category", "tags", "language", "classification", "Live"),
+        ),
+        WikiEntry(
             "twitch:engagement", "Twitch", "Engagement",
             "Manage channel Polls and Predictions and watch Hype Trains from Twitch → Engagement.",
             (

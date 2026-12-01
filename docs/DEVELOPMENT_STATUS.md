@@ -30,7 +30,7 @@
    preparation is limited to metadata, notes, focused validation, and packaging.
 8. **Next 0.4 step:** Twitch Automation Passes 2A and 2B are accepted and
    integrated. Pass 3 (Engagement) passed manual offline acceptance and is
-   integrated. Pass 4 has not started.
+   integrated. Pass 4 (Stream Information) is awaiting manual acceptance.
    Separately, tag and publish `v0.3.0-alpha` only
    after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
@@ -60,7 +60,30 @@ corrections preceded this work. The order is Twitch Automation Pass 2A
 (Polls/Predictions), Pass 2B (general-purpose tasks), Pass 3 (Engagement and
 Activity Feed), Pass 4 (platform-contributed Stream Information in Core
 Live), final Twitch functional acceptance and feature freeze, then OBS
-development review. Pass 4 and OBS development review have not started.
+development review. The final Twitch feature freeze and OBS development review
+have not started.
+
+**Twitch Pass 4 — Stream Information; awaiting manual acceptance.** Core Live
+hosts the optional Twitch Stream Information dock through the existing module
+registry. Twitch owns the form and shares the existing channel API operations
+with Automation. Authoritative Helix reads underpin the published view;
+`channel.update` v2 triggers reconciliation without creating new Automation
+events. An in-memory draft is kept separately for each broadcaster. Apply
+checks for same-field changes, sends only the intended fields and individual
+label toggles, and verifies the outcome with a read-back. No new OAuth scopes,
+schemas, task IDs, or trigger IDs were added. The saved Channel Information
+page is unchanged. See the [Twitch guide](hub/twitch.md#stream-information-pass-4)
+for the offline checklist and limits.
+
+The Pass 4 focused runs passed 263 tests and 16 subtests. The uninterrupted
+full gate passed 1,970 tests and 518 subtests (exit 0; no failures, errors,
+skips, or native exits). All 10 changed Python files compiled and Git diff
+checks passed. Mocked coverage includes the exact PATCH fields, account
+replacement, stale reads and searches, EventSub reconciliation, local
+drafts, partial verification, and Qt teardown. All 39 Twitch tasks and 42
+trigger entries remain. No live Twitch writes were performed. Manual
+offline acceptance and authenticated verification remain pending; the
+historical native `0xC0000005` is unresolved and deferred.
 
 **Twitch Pass 3 — Engagement UI and Activity Feed; offline accepted and merged into `develop`.**
 The Twitch workspace adds Polls, Predictions, and read-only Hype Train in
@@ -1029,9 +1052,9 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Engagement (Pass 3) is offline accepted and integrated. Pass 4 is the next
-   planned Twitch pass and has not started. Authenticated live Twitch verification
-   remains separate.
+1. Complete packaged offline acceptance for Twitch Stream Information (Pass 4).
+   Authenticated live verification remains separate. The final Twitch feature
+   freeze and OBS review are not part of this pass.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those

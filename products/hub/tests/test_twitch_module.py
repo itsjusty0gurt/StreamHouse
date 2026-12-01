@@ -296,10 +296,15 @@ def test_twitch_ui_and_backup_contributions_follow_module_availability(
             "twitch.activity",
             "twitch.chatters",
             "twitch.stream-tools",
+            "twitch.stream-information",
         ]
         if enabled
         else []
     )
+    if enabled:
+        contribution = next(item for item in docks.contributions() if item.dock_id == "twitch.stream-information")
+        assert contribution.owner_module_id == "streamhouse.twitch"
+        assert not contribution.visible_by_default
     assert {item.contributor_id for item in backup.contributions()} == {
         "twitch.channel_information",
         "twitch.commands",

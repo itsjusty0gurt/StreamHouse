@@ -51,6 +51,31 @@ def _state(value):
     return value == "on"
 
 
+def stream_tags(text):
+    tags = [unicodedata.normalize("NFC", tag.strip()) for tag in text.splitlines() if tag.strip()]
+    if len(tags) > 10 or any(
+        len(tag) > 25 or not all(char.isalnum() or unicodedata.category(char).startswith("M") for char in tag)
+        for tag in tags
+    ) or len(set(tag.casefold() for tag in tags)) != len(tags):
+        raise TwitchActionError("Enter up to 10 distinct tags of 1–25 characters using letters, numbers and accents, one per line.")
+    return tags
+
+
+def stream_language(value):
+    language = value.casefold()
+    if language not in LANGUAGES:
+        raise TwitchActionError("Enter a supported Twitch language code or 'other'.")
+    return language
+
+
+def stream_classification(label, enabled):
+    if label == "MatureGame":
+        raise TwitchActionError("Twitch assigns Mature-Rated Games automatically from the stream category.")
+    if label not in dict(CLASSIFICATIONS).values():
+        raise TwitchActionError("Choose a supported content classification.")
+    return {"id": label, "is_enabled": enabled}
+
+
 def _whole(value, low, high, label):
     text = str(value)
     if not re.fullmatch(r"[0-9]{1,6}", text) or not low <= int(text) <= high:
@@ -92,20 +117,30 @@ class TwitchGeneralActions:
             raise PermissionError("Connect the Main / Broadcaster Account before using this action.")
         return token.user_id, token
 
-    def _check_session(self, broadcaster, token, *, after_write=False):
+    def _check_session(self, broadcaster, token, *, after_write=False, allow_disconnected=False):
         service = self.service
-        if service.broadcaster_user_id != broadcaster or service.auth is None or service.auth.token is not token:
+        if allow_disconnected:
+            matches = token.user_id == broadcaster and service.engagement_token() is token
+        else:
+            matches = service.broadcaster_user_id == broadcaster and service.auth is not None and service.auth.token is token
+        if not matches:
             if after_write:
                 raise TwitchActionError("The Twitch session changed after the request. Check the original channel before trying again.", "unverified")
             raise TwitchActionError("The Twitch broadcaster session changed; no further request was sent.")
 
-    def _write(self, broadcaster, token, operation, cancellation=None):
+    def _write(self, broadcaster, token, operation, cancellation=None, *, allow_disconnected=False):
         if cancellation is not None and cancellation.cancelled:
             raise TwitchActionError("The routine was cancelled before sending the Twitch action.")
-        self._check_session(broadcaster, token)
+        self._check_session(broadcaster, token, allow_disconnected=allow_disconnected)
         result = twitch_request(operation, write=True)
-        self._check_session(broadcaster, token, after_write=True)
+        self._check_session(broadcaster, token, after_write=True, allow_disconnected=allow_disconnected)
         return result
+
+    def write_stream_information(self, broadcaster, token, fields, cancellation=None, *, allow_disconnected=False):
+        return self._write(
+            broadcaster, token, lambda: self.service.helix.update_channel_information(broadcaster, fields, token),
+            cancellation, allow_disconnected=allow_disconnected,
+        )
 
     def resolve_target(self, reference, token):
         clean = reference.strip().removeprefix("@")
@@ -203,26 +238,13 @@ class TwitchGeneralActions:
             self.clear_chat(broadcaster, token, cancellation)
         elif task_type in {"twitch.update_stream_tags", "twitch.update_stream_language", "twitch.update_content_classification"}:
             if task_type == "twitch.update_stream_tags":
-                tags = [unicodedata.normalize("NFC", tag.strip()) for tag in config.get("tags", "").splitlines() if tag.strip()]
-                if len(tags) > 10 or any(
-                    len(tag) > 25 or not all(char.isalnum() or unicodedata.category(char).startswith("M") for char in tag)
-                    for tag in tags
-                ) or len(set(tag.casefold() for tag in tags)) != len(tags):
-                    raise TwitchActionError("Enter up to 10 distinct tags of 1–25 characters using letters, numbers and accents, one per line.")
-                fields = {"tags": tags}
+                fields = {"tags": stream_tags(config.get("tags", ""))}
             elif task_type == "twitch.update_stream_language":
-                language = config.get("language", "").casefold()
-                if language not in LANGUAGES:
-                    raise TwitchActionError("Enter a supported Twitch language code or 'other'.")
-                fields = {"broadcaster_language": language}
+                fields = {"broadcaster_language": stream_language(config.get("language", ""))}
             else:
                 label = config.get("label", "")
-                if label == "MatureGame":
-                    raise TwitchActionError("Twitch assigns Mature-Rated Games automatically from the stream category.")
-                if label not in dict(CLASSIFICATIONS).values():
-                    raise TwitchActionError("Choose a supported content classification.")
-                fields = {"content_classification_labels": [{"id": label, "is_enabled": _state(config.get("state", "on"))}]}
-            write(lambda: helix.update_channel_information(broadcaster, fields, token))
+                fields = {"content_classification_labels": [stream_classification(label, _state(config.get("state", "on")))]}
+            self.write_stream_information(broadcaster, token, fields, cancellation)
         elif task_type in {"twitch.manage_moderator", "twitch.manage_vip"}:
             action = config.get("action", "add")
             if action not in ("add", "remove"):

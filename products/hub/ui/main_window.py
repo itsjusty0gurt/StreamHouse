@@ -4306,6 +4306,7 @@ class MainWindow(QMainWindow):
             detail,
         )
         self.engagement_page.session_changed()
+        self.twitch_module.update_stream_information_session()
         if state is TwitchAuthState.ERROR:
             self.handle_twitch_error(f"Twitch sign-in failed: {detail}")
         elif state is TwitchAuthState.SIGNED_OUT:
@@ -4537,6 +4538,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         connected = state is TwitchConnectionState.CONNECTED
         self.engagement_page.connection_changed(connected)
+        self.twitch_module.update_stream_information_session(connected)
         self.variable_registry.notify_changed(("hub.connected_to_twitch",))
         connecting = state in {
             TwitchConnectionState.CONNECTING,

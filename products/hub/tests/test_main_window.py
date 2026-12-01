@@ -786,6 +786,23 @@ class MainWindowTests(unittest.TestCase):
         )
         self.assertFalse(self.window.ad_manager_group.isHidden())
 
+    def test_stream_information_is_a_live_panel_and_not_the_saved_channel_page(self) -> None:
+        workspace = self.window.live_workspace
+        dock = workspace.docks["twitch.stream-information"]
+        self.assertTrue(dock.isHidden())
+        self.assertIn(dock.toggleViewAction(), workspace.panels_menu.actions())
+        self.window.show()
+        self.window.show_live()
+        dock.toggleViewAction().trigger()
+        self.application.processEvents()
+        self.assertTrue(dock.isVisible())
+        self.assertIn("Disconnected", dock.widget().status.text())
+        self.assertFalse(dock.widget().apply_button.isEnabled())
+        self.assertGreaterEqual(self.window.channel_tabs.indexOf(self.window.channel_information_page), 0)
+        self.assertEqual(self.window.channel_tabs.indexOf(dock.widget()), -1)
+        workspace.reset_to_default()
+        self.assertTrue(dock.isHidden())
+
     def test_first_live_show_realizes_all_default_docks(self) -> None:
         self.window.live_workspace._defer_default_layout_until_shown()
         self.window.show_dashboard()

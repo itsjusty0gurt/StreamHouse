@@ -190,10 +190,10 @@ supported runtime architecture.
   show/hide module panels, layout restore/reset, and an orientation-aware grid
   of square, customizable, reorderable routine-backed Quick Actions.
   Docks supplement rather than replace module configuration tabs.
-- **PARTIAL** — Twitch contains working Chat, Analytics, Raid,
-  Channel Information, Channel Points, and Users areas. Automation hosts
-  Commands and Counters; the proposed Stream Info/Engagement/Moderation
-  structure is not fully implemented.
+- **PARTIAL** — Twitch provides Chat and published Stream Information in Live,
+  and Engagement, Analytics, Raid, saved Channel Information, Channel Points,
+  and Users in its workspace. Automation hosts Commands and Counters; the
+  proposed Moderation structure is not fully implemented.
 
 ## Streamhouse AI
 
@@ -275,8 +275,8 @@ contextual Variables), and the current stabilization corrections are complete.
    projects lifecycle events (not routine progress) into Activity Feed.
    Manual offline acceptance passed; authenticated Twitch behavior remains
    unverified.
-4. **Twitch Pass 4 — Stream Information (planned):** a Core Live workspace
-   interface for title, category, tags, language and content classification
+4. **Twitch Pass 4 — Stream Information (implemented, awaiting acceptance):**
+   a Core Live panel for title, category, tags, language and content classification
    using platform contributions designed to admit YouTube and Kick later.
    This is live information, separate from persistent Channel Information.
 5. **Final Twitch functional acceptance:** verify the completed module, fix

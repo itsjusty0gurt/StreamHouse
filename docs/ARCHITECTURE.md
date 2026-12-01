@@ -178,6 +178,13 @@ Pass 2B extends the same Twitch boundary for general-purpose actions,
 reusing existing chat, role, reward, and channel-update operations. The
 Twitch service owns the pending outgoing Raid guard shared by Automation
 and the Raid page; EventSub remains authoritative for raid completion.
+Pass 4 contributes `twitch.stream-information` through the existing Live
+dock registry. Core owns placement, visibility, and persisted dock layout;
+Twitch owns the editor, broadcaster-scoped transient drafts, and the shared
+channel-update operation. An authoritative read checks for conflicts before
+the patch and a read-back verifies the intended fields. Future YouTube or
+Kick panels can use the same dock contribution without adding provider
+rules to Core.
 The [approved 0.4 roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
 places Engagement after the Twitch task expansions, then Stream Information
 in Core Live as platform contributions (separate from saved Channel

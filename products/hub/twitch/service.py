@@ -16,6 +16,7 @@ from products.hub.twitch.eventsub import EventSubWebhookProcessor, LocalEventSub
 from products.hub.twitch.auth import TwitchAuthService, TwitchToken
 from products.hub.twitch.engagement import TwitchEngagementService
 from products.hub.twitch.general_actions import TwitchActionError, TwitchGeneralActions
+from products.hub.twitch.stream_information import TwitchStreamInformationService
 from products.hub.twitch.live import TwitchEventSubSocket, TwitchHelixClient
 from products.hub.twitch.raid_contract import RAID_COUNTDOWN_SECONDS, OutgoingRaidStartedEvent
 from products.hub.twitch.models import (
@@ -71,6 +72,7 @@ class TwitchService:
             lambda: self.helix, self.engagement_token
         )
         self.general_actions = TwitchGeneralActions(self)
+        self.stream_information = TwitchStreamInformationService(self)
         self._raid_lock = Lock()
         self._raid_busy: set[str] = set()
         self._pending_raids: dict[str, tuple[str, float]] = {}

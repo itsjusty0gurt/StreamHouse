@@ -747,15 +747,48 @@ Analytics contains stream-session history as well as aggregate reporting;
 Stream Sessions is not a separate workspace. This is a product plan, not the
 current tab list.
 
-### Stream Info and overview
+### Stream Information (Pass 4)
 
-Pass 4 puts **Stream Information** in the Core Live workspace, not a
-Twitch-only tab. Platform contributions should support title, category, tags,
-language and content classification through documented APIs, with room for
-future YouTube and Kick modules. This interface is distinct from persistent
-Channel Information. Hub should prefer native controls.
-Unsupported advanced settings may open Twitch's dashboard. Do not depend on
-undocumented Twitch dashboard requests.
+Open **Live → Panels → Twitch Stream Information**. The dock is hidden by
+default and can be moved, floated, hidden, or reset through the existing
+Core Live controls. This panel edits the settings published on Twitch.
+**Twitch → Channel Information** still holds locally saved links, schedules,
+rules, and server details.
+
+The panel shows Twitch's last verified values separately from the draft.
+Search for a category and choose **Use Selected** to draft a change by ID.
+Enter one tag per line (up to ten); an intentionally empty tag field removes
+all custom tags. Use the language selector and editable classification
+checkboxes. Twitch sets Mature-Rated Games automatically. Read-only access
+needs a signed-in broadcaster; editing uses the existing
+`channel:manage:broadcast` permission. No new scope is required.
+
+**Refresh** reads Twitch without replacing unsaved edits. Live
+[`channel.update` v2](https://dev.twitch.tv/docs/eventsub/reference/channel)
+notifications also trigger a read. That notification does not list tags;
+use Refresh to see tag-only changes made elsewhere. Drafts are kept only in
+memory, separately per broadcaster. They are not saved across Hub restarts.
+
+**Apply Changes** checks the latest Twitch values for conflicts on edited
+fields, then sends only the intended fields and individual label changes
+via [Modify Channel Information](https://dev.twitch.tv/docs/api/reference/channels/#modify-channel-information).
+If an edited field changed elsewhere, no update is sent: compare the
+published values, then discard and re-enter the edits you still want.
+The API has no atomic compare-and-set; a concurrent change can still occur
+between the check and the patch. Hub reads the result back and reports
+verified and unverified fields separately. Check Twitch before retrying an
+uncertain result; Hub does not automatically retry the write.
+
+**Offline acceptance (pending):** in a fresh PowerShell session set
+`$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass4-" + [guid]::NewGuid())`,
+then open the isolated build from the same session. Stay signed out. Open
+the Live panel, check the disconnected message and disabled Apply, and try
+resize, move, hide, reopen, and Reset to Default Layout. Confirm the saved
+Channel Information page still opens separately. Populated editing, category
+search, stale responses, and outcomes are exercised with mocks. Authenticated
+Helix and EventSub behavior and live writes still require separate verification.
+
+### Stream overview
 
 Planned dashboard items include stream uptime, follower count, estimated hours
 watched, and a stream health summary. If Hub calculates hours watched locally
