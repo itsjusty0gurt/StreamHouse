@@ -1215,9 +1215,14 @@ Poll and Prediction tasks use `products/hub/twitch/engagement.py`, composed
 by `TwitchService`, to validate inputs and lifecycle transitions and consume
 authoritative broadcaster Helix responses. `engagement_tasks.py` adapts
 that service to Core Automation: network operations run off the Qt GUI
-thread, and outputs stay in the existing execution context. The future
-Engagement page can use the same service. No engagement store or parallel
-EventSub producer exists.
+thread, and outputs stay in the existing execution context. The module's
+Engagement page uses the same service and broadcaster/family in-flight
+write guard. It loads transient state through Qt workers and uses the
+existing Qt bridge for EventSub updates. Hype Train initial and
+reconciliation reads share the Pass 2B status operation. The Activity Feed
+projection is independent of the Automation trigger dispatch and uses
+bounded in-memory lifecycle deduplication. No engagement persistence or
+parallel EventSub producer exists.
 
 Pass 2B adapts the existing Twitch service and Helix paths through
 `general_actions.py` and `general_tasks.py`. Stream changes share the
@@ -1601,18 +1606,20 @@ that references absent docks rather than overwriting it.
 
 Twitch top tabs:
 
-- Analytics
+- Account
 - Raid
-- Channel Information
+- Engagement
 - Channel Points
-- User
+- Channel Information
+- Users
+- Analytics
 
 Automation contains Routines, Queues, Variables, Counters, module-contributed
 Commands, Run History, and Timers. Commands remains visible with preserved
 definitions when Twitch is disabled; it reports the provider as unavailable.
 
 These are the tabs currently implemented. The planned Hub workspace—including
-Stream Info, Engagement, and Moderation—is documented in
+Stream Info and Moderation—is documented in
 [`product-family.md`](product-family.md) and must not be read as current UI.
 
 The runtime-only **Raid** tab is owned by `products/hub/ui/raid_page.py`. It

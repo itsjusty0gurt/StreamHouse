@@ -21,6 +21,8 @@ from products.hub.modules.contributions import (
     TriggerProviderContribution,
 )
 from products.hub.twitch.ads import AdsDomainEvent, AdsService
+from products.hub.twitch.activity import EngagementActivity, format_twitch_activity
+from products.hub.twitch.engagement_view import ENGAGEMENT_EVENTS
 from products.hub.twitch.auth import TwitchAuthService, TwitchAuthState
 from products.hub.twitch.automation_triggers import (
     OUTGOING_RAID_STARTED_EVENT_TYPE,
@@ -110,6 +112,7 @@ class TwitchModule:
         )
         self.service = TwitchService(auth=self.auth, bot_auth=self.bot_auth)
         self.ads_service = AdsService(self.service)
+        self._engagement_activity = EngagementActivity()
         self.trigger_store: TwitchEventTriggerStore | None = None
         self.command_store: TwitchCommandTriggerStore | None = None
         self.command_dispatcher: TwitchCommandTriggerDispatcher | None = None
@@ -469,6 +472,21 @@ class TwitchModule:
             return
         for automation_event in self._subscription_correlator.observe(event):
             self._publish_event(automation_event)
+
+    def create_engagement_page(self, parent):
+        from products.hub.modules.bundled.twitch.engagement_page import TwitchEngagementPage
+
+        return TwitchEngagementPage(self.service, self.auth, parent)
+
+    def format_activity(self, event: TwitchEvent):
+        if event.subscription_type in ENGAGEMENT_EVENTS and event.transport is TwitchEventTransport.WEBSOCKET:
+            token = self.service.engagement_token()
+            if token is None or event.broadcaster_user_id != token.user_id:
+                return None
+            raw = event.payload.get("event")
+            if not isinstance(raw, dict) or raw.get("broadcaster_user_id") != token.user_id:
+                return None
+        return format_twitch_activity(event, self._engagement_activity)
 
     def flush_subscription_events(self) -> None:
         if not self._started:

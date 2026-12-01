@@ -308,7 +308,8 @@ class TwitchGeneralActions:
             "clip_creation_status": "available" if confirmed else "initiated",
         }
 
-    def _hype_train(self, broadcaster, token):
+    def hype_train_snapshot(self, broadcaster, token):
+        """Read the current train for a captured broadcaster session."""
         def load_current():
             record = _record(self.service.helix.get_hype_train_status(broadcaster, token))
             current = record["current"] if "current" in record else ...
@@ -318,9 +319,15 @@ class TwitchGeneralActions:
                 raise ValueError("Twitch did not return a valid current Hype Train.")
             return current
 
-        self._check_session(broadcaster, token)
+        if self.service.engagement_token() is not token or token.user_id != broadcaster:
+            raise TwitchActionError("The Twitch broadcaster session changed.")
         current = twitch_request(load_current, write=False)
-        self._check_session(broadcaster, token)
+        if self.service.engagement_token() is not token:
+            raise TwitchActionError("The Twitch broadcaster session changed.")
+        return current
+
+    def _hype_train(self, broadcaster, token):
+        current = self.hype_train_snapshot(broadcaster, token)
         if current is None:
             return "No Hype Train is active.", {"hype_train_active": "false", "hype_train_lookup_status": "inactive"}
         values = {"hype_train_active": "true", "hype_train_lookup_status": "active"}

@@ -90,9 +90,10 @@ The intended future structure of Hub's **Twitch** workspace is:
 - Stream Info
 - Chat
 - Analytics
-- Engagement
+- Engagement (implemented, awaiting acceptance)
   - Polls
   - Predictions
+  - Hype Train (read-only)
 - Raid (implemented as the live-followed-channel finder)
 - Moderation
 - Soundboard
@@ -127,19 +128,9 @@ estimated hours watched, and a stream health summary. Any hours-watched value
 derived locally from sampled viewer counts must be labeled as an estimate, not
 official Twitch analytics.
 
-Polls and Predictions belong under **Engagement**. Manual controls and
-automation should eventually use the same Twitch service and the same
-routine/task architecture. Potential future task types are:
-
-- `twitch.create_poll`
-- `twitch.end_poll`
-- `twitch.create_prediction`
-- `twitch.lock_prediction`
-- `twitch.resolve_prediction`
-- `twitch.cancel_prediction`
-
-These task types are planned and are not currently registered with a task
-provider.
+Polls and Predictions belong under **Engagement**. The manual controls and
+the registered Automation tasks share the Twitch engagement service. The
+read-only Hype Train section shares the status lookup with Automation.
 
 Raid controls and events distinguish:
 

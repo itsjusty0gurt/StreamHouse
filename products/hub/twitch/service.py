@@ -68,7 +68,7 @@ class TwitchService:
         self.bot_auth = bot_auth
         self.helix = helix or TwitchHelixClient()
         self.engagement = TwitchEngagementService(
-            lambda: self.helix, self._engagement_token
+            lambda: self.helix, self.engagement_token
         )
         self.general_actions = TwitchGeneralActions(self)
         self._raid_lock = Lock()
@@ -677,7 +677,7 @@ class TwitchService:
         ):
             self.cheermote_assets = assets
 
-    def _engagement_token(self) -> TwitchToken | None:
+    def engagement_token(self) -> TwitchToken | None:
         token = self.auth.token if self.auth is not None else None
         if token and self.broadcaster_user_id not in ("", token.user_id):
             return None

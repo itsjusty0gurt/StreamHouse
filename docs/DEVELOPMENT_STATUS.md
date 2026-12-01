@@ -29,7 +29,8 @@
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
 8. **Next 0.4 step:** Twitch Automation Passes 2A and 2B are accepted and
-   integrated. Pass 3 (Engagement) is planned and has not started.
+   integrated. Pass 3 (Engagement) is implemented and awaiting manual
+   acceptance. Pass 4 has not started.
    Separately, tag and publish `v0.3.0-alpha` only
    after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
@@ -59,7 +60,31 @@ corrections preceded this work. The order is Twitch Automation Pass 2A
 (Polls/Predictions), Pass 2B (general-purpose tasks), Pass 3 (Engagement and
 Activity Feed), Pass 4 (platform-contributed Stream Information in Core
 Live), final Twitch functional acceptance and feature freeze, then OBS
-development review. Passes 3 and 4 have not started.
+development review. Pass 4 and OBS development review have not started.
+
+**Twitch Pass 3 — Engagement UI and Activity Feed; awaiting manual acceptance.**
+The Twitch workspace adds Polls, Predictions, and read-only Hype Train in
+the Engagement tab. The broadcaster's current or latest results come from
+the existing Helix services. The page reconciles on open, reconnect while
+visible, manual refresh, and countdown expiry, and projects subsequent
+EventSub notifications without emitting new Automation events. Polls and
+Predictions share their existing service and a per-broadcaster, per-family
+in-flight write guard with Automation. Management controls require the
+corresponding existing scopes; resolution also requires a named winning
+outcome and confirmation. Live Activity adds lifecycle entries and Hype
+Train level advances, not routine progress. No new scopes, persistent data
+schema, task IDs, or trigger IDs were added.
+
+See the [Twitch guide](hub/twitch.md#engagement-pass-3) for offline acceptance
+and live-verification limits. The final focused gate passed 267 tests and 39
+subtests. The complete uninterrupted gate passed 1,946 tests and 518 subtests
+(exit 0; no failures, errors, skips, or native exits). Compilation of all 12
+changed Python files and Git diff checks passed. Automated coverage includes
+permissions, management and uncertain writes, stale responses, account
+replacement, EventSub ordering, countdown reconciliation, feed filtering,
+and worker teardown. All 39 Twitch tasks and 42 trigger entries remain.
+No live Twitch writes were performed. Manual packaged acceptance is pending.
+The historical native `0xC0000005` is unresolved and deferred.
 
 **Twitch Automation Pass 2B — offline accepted and merged into `develop`.**
 Fifteen approved tasks bring the Twitch executable catalog to 39 with no
@@ -1000,9 +1025,9 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Engagement (Pass 3) is the next planned Twitch pass. Follow the approved
-   order through Twitch functional acceptance and feature freeze before
-   reviewing OBS work.
+1. Complete packaged offline acceptance for Engagement (Pass 3) before
+   merging or beginning Pass 4. Authenticated live Twitch verification
+   remains separate.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those

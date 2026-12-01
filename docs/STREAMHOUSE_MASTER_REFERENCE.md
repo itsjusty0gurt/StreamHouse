@@ -269,10 +269,10 @@ contextual Variables), and the current stabilization corrections are complete.
    Reward, Pause/Resume Channel Point Reward, Set Shield Mode, and Get Hype
    Train Status. Reward creation/deletion remain in dedicated management controls.
    Manual offline acceptance passed; authenticated live writes remain unverified.
-3. **Twitch Pass 3 — Engagement (planned):** a dedicated Twitch page for Polls,
-   Predictions, progress and results, and Hype Train monitoring. Reuse the
-   Twitch services, load initial state and follow EventSub updates. Show
-   relevant lifecycle events in Activity Feed without flooding it with progress.
+3. **Twitch Pass 3 — Engagement (implemented, awaiting acceptance):** a
+   Twitch page for Polls, Predictions, and Hype Train monitoring. The page
+   shares Twitch services with Automation, uses Helix and EventSub, and
+   projects lifecycle events (not routine progress) into Activity Feed.
 4. **Twitch Pass 4 — Stream Information (planned):** a Core Live workspace
    interface for title, category, tags, language and content classification
    using platform contributions designed to admit YouTube and Kick later.

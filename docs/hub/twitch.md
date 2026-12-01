@@ -243,7 +243,7 @@ thread.
 ## UI responsibilities
 
 - **Twitch** is the module-contributed channel workspace. Its management tabs
-  are Account, Raid, Channel Points, Channel Information, Users, and Analytics,
+  are Account, Raid, Engagement, Channel Points, Channel Information, Users, and Analytics,
   in that order. Account is the default onboarding surface for the broadcaster
   and optional bot identities. Session data is currently presented within
   Analytics. Live Chat includes the overview, grouped
@@ -734,9 +734,10 @@ The planned **Twitch** structure is:
 - Overview
 - Chat
 - Analytics
-- Engagement
+- Engagement (implemented, awaiting acceptance)
   - Polls
   - Predictions
+  - Hype Train
 - Raid (implemented as the live-followed-channel finder)
 - Moderation
 - Soundboard
@@ -761,14 +762,49 @@ watched, and a stream health summary. If Hub calculates hours watched locally
 from sampled viewer counts, the UI and exports must label it as an estimate
 rather than official Twitch analytics.
 
-### Engagement
+### Engagement (Pass 3)
 
-Pass 3 adds the dedicated Twitch Engagement page for Poll and Prediction
-management, progress and results, plus Hype Train monitoring. It follows Pass
-2B and reuses the service from Pass 2A for initial reads and writes. EventSub
-supplies updates and relevant lifecycle entries for Activity Feed, without
-ordinary progress flooding. See the
-[approved completion order](../STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order).
+Open **Twitch → Engagement** and choose **Polls**, **Predictions**, or
+**Hype Train**. Hub shows the broadcaster's current or latest Poll/Prediction
+and the current Hype Train. **Polls** shows vote totals, shares, countdown,
+and the final winner or tie when supported by the returned totals. Create,
+End, and Archive use the existing Poll service. **Predictions** shows
+participants and Channel Points per outcome, the lock countdown, and results.
+Lock, Cancel, and Resolve require confirmation; to resolve, choose a winning
+outcome by name before confirming. **Hype Train** is read-only; level, progress,
+goal, total, contributors, and remaining time depend on Twitch's response.
+
+The page reads Helix on open, visible reconnect, **Refresh from Twitch**, and
+once when a reported deadline expires. The countdown is local; zero does not
+confirm a lifecycle transition. Existing EventSub Poll/Prediction v1 and Hype
+Train v2 notifications supply progress and lifecycle updates. Poll and
+Prediction controls require their existing broadcaster management scopes;
+read-only scopes allow the corresponding displays, and Hype Train uses
+`channel:read:hype_train`. No new scope is required. Events with missing
+optional fields leave those measurements unavailable instead of inventing
+totals. If a write outcome is unknown, check Twitch and refresh before
+retrying; Hub never automatically replays a write.
+
+The existing **Live → Activity** feed has **Polls**, **Predictions**, and
+**Hype Train** filters. It shows starts, locks, results, cancellations,
+archives, endings, and observed Hype Train level advances. Ordinary
+progress does not create entries. A first Hype Train progress notification
+without a known prior level establishes a baseline. Helix responses update
+the page but do not synthesize feed entries or Automation triggers. Existing
+developer simulations can exercise the feed; they do not populate or enable
+Engagement management controls.
+
+**Offline acceptance (pending):** in a fresh PowerShell session, set
+`$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass3-" + [guid]::NewGuid())`,
+then open the isolated executable from that same session. Stay signed out.
+Open Twitch → Engagement, visit all three
+sections, resize the window, and verify the unavailable state and disabled
+management controls. Confirm there are no Hype Train write controls. Check
+the three new Activity Feed filters, navigate away and back, then close and
+reopen with the same disposable folder. Do not sign in or perform live
+writes for this checklist. Mocked regressions cover populated states,
+confirmed writes and errors, EventSub updates, and feed entries; actual
+Twitch eligibility, delivery, and live actions remain unverified.
 
 ### Raids
 

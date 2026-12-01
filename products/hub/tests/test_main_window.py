@@ -3188,6 +3188,7 @@ class MainWindowTests(unittest.TestCase):
             [
                 "Account",
                 "Raid",
+                "Engagement",
                 "Channel Points",
                 "Channel Information",
                 "Users",
@@ -3274,7 +3275,7 @@ class MainWindowTests(unittest.TestCase):
                 "Settings",
             ],
         )
-        self.assertEqual(self.window.channel_tabs.count(), 6)
+        self.assertEqual(self.window.channel_tabs.count(), 7)
         self.assertNotIn(
             "Soundboard",
             [
@@ -4237,6 +4238,27 @@ class MainWindowTests(unittest.TestCase):
             card.findChild(QLabel, "activityFeedAge").text(),
             "just now",
         )
+
+    def test_engagement_feed_filters_lifecycle_and_does_not_feed_page_simulations(self) -> None:
+        for phase in ("begin", "progress", "end", "end"):
+            self.window.handle_twitch_activity(TwitchEvent(
+                subscription_type=f"channel.poll.{phase}", version="1",
+                received_at=datetime.now(timezone.utc), message_id=f"poll-{phase}",
+                broadcaster_user_id="42", broadcaster_user_login="channel",
+                broadcaster_user_name="Channel", transport=TwitchEventTransport.SIMULATOR,
+                payload={"event": {
+                    "id": "engagement-poll", "title": "Best map?", "status": "completed",
+                    "broadcaster_user_id": "42",
+                }},
+            ))
+        self.assertEqual([entry.text for entry in self.window.activity_entries], [
+            "Poll completed: Best map?", "Poll created: Best map?",
+        ])
+        self.window.activity_filter_combo.setCurrentText("Predictions")
+        self.assertEqual(self.window.activity_feed_list.count(), 0)
+        self.window.activity_filter_combo.setCurrentText("Polls")
+        self.assertEqual(self.window.activity_feed_list.count(), 2)
+        self.assertFalse(self.window.engagement_page.sections["poll"].buttons["create"].isEnabled())
 
     def test_activity_age_refresh_keeps_card_identity(self) -> None:
         occurred_at = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)

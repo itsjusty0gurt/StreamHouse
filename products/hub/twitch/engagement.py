@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 from http.client import IncompleteRead
+from threading import Lock
 from urllib.error import HTTPError
 
 POLL_STATES = frozenset({"ACTIVE", "COMPLETED", "TERMINATED", "ARCHIVED", "MODERATED", "INVALID"})
@@ -139,6 +140,8 @@ class TwitchEngagementService:
     def __init__(self, helix_provider, broadcaster_token) -> None:
         self._helix_provider = helix_provider
         self._broadcaster_token = broadcaster_token
+        self._write_lock = Lock()
+        self._pending_writes = set()
 
     @staticmethod
     def _response_error(family, writing):
@@ -257,10 +260,12 @@ class TwitchEngagementService:
             raise self._response_error(family, True)
         return record
 
-    def execute(self, family, action, values, *, cancellation=None):
+    def execute(self, family, action, values, *, cancellation=None, expected_token=None):
         if cancellation is not None and cancellation.cancelled:
             raise EngagementError(cancellation.reason, "cancelled")
         token = self._broadcaster_token()
+        if expected_token is not None and expected_token is not token:
+            raise EngagementError("The Twitch broadcaster session changed. No request was sent.", "unavailable")
         if token is None or not token.user_id or not token.access_token:
             raise EngagementError("Sign in with the Twitch broadcaster account.", "unavailable")
         manage = f"channel:manage:{family}s"
@@ -269,6 +274,20 @@ class TwitchEngagementService:
         if manage not in scopes and not (action == "get" and read in scopes):
             permission = f"{read} or {manage}" if action == "get" else manage
             raise EngagementError(f"Reauthorize the Twitch broadcaster account for {permission}.", "missing_scope")
+        if action == "get":
+            return self._lookup(family, token, values.get("mode", "current"), values.get("identifier", ""))
+        key = (token.user_id, family)
+        with self._write_lock:
+            if key in self._pending_writes:
+                raise EngagementError(f"A Twitch {family} write is already in progress.", "busy")
+            self._pending_writes.add(key)
+        try:
+            return self._manage(family, action, values, token, cancellation)
+        finally:
+            with self._write_lock:
+                self._pending_writes.remove(key)
+
+    def _manage(self, family, action, values, token, cancellation):
         if action == "create":
             if family == "poll":
                 enabled = values.get("channel_points_voting_enabled") is True
@@ -288,11 +307,9 @@ class TwitchEngagementService:
                 }
             return self._write(family, token, "POST", fields, "ACTIVE", cancellation)
         mode = values.get("mode", "current")
-        if action != "get" and mode not in {"current", "id"}:
+        if mode not in {"current", "id"}:
             raise EngagementError("A write requires the current item or a specific ID.")
         record = self._lookup(family, token, mode, values.get("identifier", ""))
-        if action == "get":
-            return record
         if family == "poll":
             status = values.get("end_status", "TERMINATED")
             allowed = {"TERMINATED": {"ACTIVE"}, "ARCHIVED": {"ACTIVE", "COMPLETED", "TERMINATED"}}

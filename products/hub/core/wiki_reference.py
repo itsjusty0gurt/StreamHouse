@@ -967,6 +967,21 @@ def _getting_started_entries() -> tuple[WikiEntry, ...]:
 def _twitch_entries() -> tuple[WikiEntry, ...]:
     return (
         WikiEntry(
+            "twitch:engagement", "Twitch", "Engagement",
+            "Manage channel Polls and Predictions and watch Hype Trains from Twitch → Engagement.",
+            (
+                WikiSection("Management", (
+                    "Use the broadcaster account. Read permissions show current or latest results; manage permissions enable live writes.",
+                    "Create and end or archive polls. For a Prediction, select a specific winning outcome before you confirm Resolve.",
+                    "If a write outcome is unknown, check Twitch and refresh before trying again. Hype Train is read-only.",
+                )),
+                WikiSection("Activity Feed", (
+                    "Use the Polls, Predictions, and Hype Train filters for lifecycle changes. Ordinary progress updates do not appear.",
+                )),
+            ),
+            ("Poll", "Prediction", "Hype Train", "Activity Feed"),
+        ),
+        WikiEntry(
             "twitch:capabilities",
             "Twitch",
             "Twitch in Hub",

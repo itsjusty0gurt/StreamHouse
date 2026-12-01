@@ -164,7 +164,7 @@ from products.hub.config.twitch import (
 )
 from products.hub.twitch.catalog import EVENTSUB_SUBSCRIPTIONS, EventSubSubscription
 from products.hub.twitch.auth import TwitchAuthState
-from products.hub.twitch.activity import format_twitch_activity
+from products.hub.twitch.activity import ENGAGEMENT_ACTIVITY_CATEGORIES
 from products.hub.twitch.activity_history import (
     ActivityHistoryStore,
     PersistedActivity,
@@ -398,11 +398,12 @@ class ActivityFeedCard(QFrame):
 
         body_label = QLabel(entry.text, content)
         body_label.setObjectName("activityFeedBody")
+        body_label.setTextFormat(Qt.TextFormat.PlainText)
         body_label.setWordWrap(True)
         body_label.setStyleSheet(
             "color: #efeff1; border: none; background: transparent;"
         )
-        body_label.setToolTip(entry.text)
+        body_label.setToolTip(f"<qt>{escape(entry.text)}</qt>")
         content_layout.addWidget(body_label)
         layout.addWidget(content, 1)
 
@@ -1878,7 +1879,8 @@ class MainWindow(QMainWindow):
         self.activity_filter_combo = QComboBox()
         self.activity_filter_combo.setObjectName("activityFilterCombo")
         self.activity_filter_combo.addItems(
-            ("All activity", "Follows", "Subscriptions", "Raids", "Cheers", "Rewards")
+            ("All activity", "Follows", "Subscriptions", "Raids", "Cheers", "Rewards",
+             *ENGAGEMENT_ACTIVITY_CATEGORIES)
         )
         activity_header.addWidget(activity_title)
         activity_header.addStretch()
@@ -2259,6 +2261,7 @@ class MainWindow(QMainWindow):
         self.analytics_page = analytics_page
         self.channel_tabs.addTab(analytics_page, "Analytics")
         self._build_raid_tab()
+        self.engagement_page = self.twitch_module.create_engagement_page(self.channel_tabs)
         self._build_channel_information_tab()
         self._build_channel_points_tab()
         self.memory_search_edit.textChanged.connect(
@@ -3410,6 +3413,7 @@ class MainWindow(QMainWindow):
         tabs = (
             (self.twitch_account_page, "Account"),
             (self.raid_page, "Raid"),
+            (self.engagement_page, "Engagement"),
             (self.channel_points_page, "Channel Points"),
             (self.channel_information_page, "Channel Information"),
             (self.chat_user_page, "Users"),
@@ -4301,6 +4305,7 @@ class MainWindow(QMainWindow):
             previous_auth_state,
             detail,
         )
+        self.engagement_page.session_changed()
         if state is TwitchAuthState.ERROR:
             self.handle_twitch_error(f"Twitch sign-in failed: {detail}")
         elif state is TwitchAuthState.SIGNED_OUT:
@@ -4531,6 +4536,7 @@ class MainWindow(QMainWindow):
         channel: str,
     ) -> None:
         connected = state is TwitchConnectionState.CONNECTED
+        self.engagement_page.connection_changed(connected)
         self.variable_registry.notify_changed(("hub.connected_to_twitch",))
         connecting = state in {
             TwitchConnectionState.CONNECTING,
@@ -6007,6 +6013,7 @@ class MainWindow(QMainWindow):
     def handle_twitch_activity(self, twitch_event: TwitchEvent) -> None:
         if self._shutting_down:
             return
+        self.engagement_page.observe_event(twitch_event)
         broadcaster_id = self.ads_service.state.broadcaster_id
         current_ads_broadcaster = not broadcaster_id or (
             twitch_event.broadcaster_user_id == broadcaster_id
@@ -6062,7 +6069,7 @@ class MainWindow(QMainWindow):
             self.counter_refresh_requested.emit()
             self.refresh_channel_snapshot()
             return
-        entry = format_twitch_activity(twitch_event)
+        entry = self.twitch_module.format_activity(twitch_event)
         if entry is None:
             return
         if self.session_tracker.observe_event(
@@ -9345,6 +9352,7 @@ class MainWindow(QMainWindow):
         self.music_player_service.shutdown()
         self.chat_user_page.shutdown()
         self.raid_page.shutdown()
+        self.engagement_page.shutdown()
         self.timers_page.shutdown()
         self.automation_timer_scheduler.shutdown()
         self.core_if_trigger_runtime.stop()

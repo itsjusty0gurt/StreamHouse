@@ -162,11 +162,18 @@ remain in Logs rather than Chat, and module stop or explicit sign-out prevents
 late recovery callbacks from reopening transports or restoring stale tokens.
 
 Twitch Automation Pass 2A places Poll and Prediction read/write contracts in
-the Twitch-owned `TwitchEngagementService`. Automation and the planned
+the Twitch-owned `TwitchEngagementService`. Automation and the
 Engagement page share that boundary; Twitch remains authoritative and Hub
 does not persist engagement records. Task adapters resolve inputs and
 publish root-execution Variables through Core. Helix task responses do not
 emit lifecycle events; the existing EventSub transport owns those.
+The Pass 3 Engagement page is Twitch-owned and keeps only transient display
+state. Its workers capture the broadcaster token; Qt result slots reject
+obsolete sessions and avoid replacing newer EventSub state. Poll and
+Prediction writes use the same service and in-flight guard as Automation.
+Hype Train reads share the read-only lookup used by Pass 2B. Activity Feed
+uses the existing normalized Twitch event delivery and history; only
+lifecycle transitions and real Hype Train level increases become entries.
 Pass 2B extends the same Twitch boundary for general-purpose actions,
 reusing existing chat, role, reward, and channel-update operations. The
 Twitch service owns the pending outgoing Raid guard shared by Automation
