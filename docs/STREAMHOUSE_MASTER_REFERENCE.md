@@ -262,12 +262,13 @@ contextual Variables), and the current stabilization corrections are complete.
 1. **Twitch Automation Pass 2A — complete and merged:** create, end and look
    up Polls; create, lock, resolve, cancel and look up Predictions. Offline
    acceptance passed; authenticated live operations remain unverified.
-2. **Twitch Automation Pass 2B — implemented, awaiting manual acceptance:** Send
+2. **Twitch Automation Pass 2B — complete and merged:** Send
    Announcement, Create Clip, Start Raid, Cancel Raid, Change Chat Settings,
    Clear Chat, Update Stream Tags, Update Stream Language, Update Content
    Classification, Manage Moderator, Manage VIP, Enable/Disable Channel Point
    Reward, Pause/Resume Channel Point Reward, Set Shield Mode, and Get Hype
    Train Status. Reward creation/deletion remain in dedicated management controls.
+   Manual offline acceptance passed; authenticated live writes remain unverified.
 3. **Twitch Pass 3 — Engagement (planned):** a dedicated Twitch page for Polls,
    Predictions, progress and results, and Hype Train monitoring. Reuse the
    Twitch services, load initial state and follow EventSub updates. Show

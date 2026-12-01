@@ -633,8 +633,9 @@ Twitch writes were performed. The historical native Qt crash remains unresolved.
 Use **Automation → Add Task → Twitch**. The 15 additions bring Twitch to 39
 executable tasks. Categories are Chat, Moderation, Stream, Users, Clips, Raids,
 Channel Points, Ads, Polls, Predictions, Hype Train, and Utilities. Existing
-task IDs and saved configuration are unchanged. Status: **implemented, awaiting
-manual offline acceptance**; authenticated live operations are unverified.
+task IDs and saved configuration are unchanged. Status: **merged into
+`develop`; manual offline acceptance passed**. Authenticated live operations
+remain unverified; no live Twitch writes were performed.
 
 | Category | Task ID | Inputs and behavior | Main account scope |
 | --- | --- | --- | --- |
@@ -715,6 +716,16 @@ that Clear Chat and other writes identify their real external effect, while
 Get Hype Train Status has no write warning. Test actions are live when signed
 in, not simulated. While still signed out, check the connection-required
 feedback and close Hub. Do not send real Twitch writes.
+
+Manual offline acceptance passed on the Windows build from
+`add232197955d777cfae75fb320ecef0ef65b185` (product and file version
+`0.3.0-alpha`). The integrated feature tip
+`c823555ab4676c217df2d3ae105bb14a221a0cad` added only the deterministic
+uptime test correction and documentation after that build. The final gate
+passed 326 focused tests and 92 subtests and 1,927 full-suite tests and 501
+subtests without interruption. Preview warnings describe the real effects of
+Twitch write tasks; they do not turn Test Selected or Test Routine into a
+simulation.
 
 ## Planned Hub channel workspace
 
