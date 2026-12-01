@@ -734,7 +734,7 @@ The planned **Twitch** structure is:
 - Overview
 - Chat
 - Analytics
-- Engagement (implemented, awaiting acceptance)
+- Engagement (implemented and integrated)
   - Polls
   - Predictions
   - Hype Train
@@ -794,7 +794,15 @@ the page but do not synthesize feed entries or Automation triggers. Existing
 developer simulations can exercise the feed; they do not populate or enable
 Engagement management controls.
 
-**Offline acceptance (pending):** in a fresh PowerShell session, set
+**Integration and acceptance:** Pass 3 is merged into `develop`. Manual
+offline acceptance passed on the isolated Windows build from
+`fafef1662b600c722caa6d186dae6a3e22d648be` (product and file version
+`0.3.0-alpha`). Final integration passed 267 focused tests and 39 subtests,
+then 1,946 full-suite tests and 518 subtests in one uninterrupted run.
+Authenticated Twitch behavior remains unverified. No live Twitch writes
+were performed.
+
+**Offline checklist:** in a fresh PowerShell session, set
 `$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass3-" + [guid]::NewGuid())`,
 then open the isolated executable from that same session. Stay signed out.
 Open Twitch → Engagement, visit all three

@@ -90,7 +90,7 @@ The intended future structure of Hub's **Twitch** workspace is:
 - Stream Info
 - Chat
 - Analytics
-- Engagement (implemented, awaiting acceptance)
+- Engagement (implemented and integrated)
   - Polls
   - Predictions
   - Hype Train (read-only)
