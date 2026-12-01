@@ -28,8 +28,8 @@
    authorization, recovery, and independent disconnect controls.
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
-8. **Next 0.4 step:** manual offline acceptance for Twitch Automation Pass
-   2B. Pass 2A is accepted and integrated. Separately, tag and publish `v0.3.0-alpha` only
+8. **Next 0.4 step:** integrate Twitch Automation Pass 2B after its confirmed
+   offline acceptance. Pass 2A is accepted and integrated. Separately, tag and publish `v0.3.0-alpha` only
    after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
    [architecture](ARCHITECTURE.md), [0.3 foundation](architecture/hub-0.3-foundation.md),
@@ -60,7 +60,7 @@ Activity Feed), Pass 4 (platform-contributed Stream Information in Core
 Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. Passes 3 and 4 have not started.
 
-**Twitch Automation Pass 2B — implemented, awaiting manual acceptance.**
+**Twitch Automation Pass 2B — offline accepted, awaiting integration.**
 Fifteen approved tasks bring the Twitch executable catalog to 39 with no
 new triggers or storage schema. See the [Twitch guide](hub/twitch.md#general-purpose-twitch-automation-pass-2b)
 for IDs, menus, scopes, shared service ownership, routine outputs, and the
@@ -79,12 +79,25 @@ Test Routine now describe all 14 new Twitch writes, plus the missing older
 Shoutout, Poll, and Prediction write warnings. No execution path changed.
 An explicit Hub `STREAMHOUSE_DATA_DIR` now isolates window, dock and other
 Hub Qt preferences in that folder's `hub-ui.ini`, without native fallback.
-The normal store and Streamhouse AI are unchanged. Manual acceptance of the
-revised package remains pending; no live Twitch writes were performed.
+The normal store and Streamhouse AI are unchanged. Packaged offline
+acceptance passed on `add232197955d777cfae75fb320ecef0ef65b185`; live Twitch
+writes remain unverified. Pass 2B is not merged.
 The follow-up passed 325 focused tests and 84 subtests (38 new cases), and
 the uninterrupted full gate passed 1,927 tests and 501 subtests (exit 0,
 no failures, errors, skips, or native exits). Python compilation and Git
 diff checks passed.
+
+The final-merge attempt stopped on five subtest failures in one MainWindow
+uptime test. A controlled clock boundary reproduced all five on both
+unchanged `develop` and the accepted feature commit: the mock added 42 to a
+real floating-point monotonic reading, which could subtract back to just
+under 42. The test now supplies exact start and end readings and verifies
+that 41.875 still displays as 41 completed seconds. Production is unchanged;
+the accepted executable does not need rebuilding. The boundary and related
+checks passed 36 tests and eight subtests. The uninterrupted full gate then
+passed 1,927 tests and 501 subtests (exit 0; no failures, errors, skips, or
+native exits). Compilation and Git diff checks passed. The historical
+Windows access violation remains unresolved.
 
 **Twitch Automation Pass 2A — complete and merged.** `develop` was
 fast-forwarded to the accepted implementation
@@ -970,7 +983,7 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Manually accept and integrate Twitch Automation Pass 2B before starting
+1. Integrate the offline-accepted Twitch Automation Pass 2B before starting
    Engagement (Pass 3). Follow the approved order through Twitch functional
    acceptance and feature freeze before reviewing OBS work.
 2. Complete the public-Alpha release checklist against the exact release

@@ -6080,12 +6080,16 @@ class MainWindowTests(unittest.TestCase):
     def test_stream_uptime_variable_uses_current_stream_and_not_hub_clock(self) -> None:
         now = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
         registry = self.window.variable_registry
+        # Use exact binary fractions for both readings. Adding 42 to the
+        # real startup reading can round below the whole-second boundary.
+        hub_start = 1_000.25
         with (
             patch("products.hub.ui.main_window.datetime", wraps=datetime) as clock,
+            patch.object(self.window, "_hub_started_monotonic", hub_start),
             patch(
                 "products.hub.ui.main_window.monotonic",
-                return_value=self.window._hub_started_monotonic + 42,
-            ),
+                return_value=hub_start + 42,
+            ) as hub_clock,
         ):
             clock.now.return_value = now
             for elapsed, expected in (
@@ -6116,6 +6120,9 @@ class MainWindowTests(unittest.TestCase):
                 with self.subTest(stream=stream):
                     self.window._apply_stream_live_state(stream)
                     self.assertEqual(registry.render("{stream.uptime}"), "00:00:00")
+
+            hub_clock.return_value = hub_start + 41.875
+            self.assertEqual(registry.render("{hub.uptime}"), "00:00:41")
 
     def test_live_overview_cards_and_ad_manager_show_schedule(self) -> None:
         now = datetime.now(timezone.utc)
