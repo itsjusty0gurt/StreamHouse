@@ -6,11 +6,14 @@ from unittest.mock import MagicMock, Mock
 from urllib.error import HTTPError, URLError
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QThread, QThreadPool
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QThread, QThreadPool, Qt
+from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QToolButton
 from shiboken6 import delete
 
 from products.hub.modules.bundled.twitch.stream_information_panel import TwitchStreamInformationPanel
+from products.hub.modules.bundled.twitch.stream_information_widgets import category_art_url, dropdown_geometry
 from products.hub.twitch.auth import TwitchAuthState, TwitchToken
 from products.hub.twitch.general_actions import TwitchActionError
 from products.hub.twitch.live import TwitchHelixClient
@@ -46,6 +49,7 @@ def twitch():
     auth = SimpleNamespace(state=TwitchAuthState.SIGNED_IN, token=token_for())
     helix = Mock(spec=TwitchHelixClient)
     helix.get_channel_information.return_value = channel()
+    helix.get_category.return_value = None
     return TwitchService(auth, helix=helix), auth, helix
 
 
@@ -70,6 +74,7 @@ def panel(twitch):
     app = QApplication.instance() or QApplication([])
     pool = DeferredPool()
     widget = TwitchStreamInformationPanel(twitch[0], thread_pool=pool)
+    widget.resize(410, 660)
     try:
         yield widget, pool
     finally:
@@ -82,6 +87,20 @@ def panel(twitch):
 def title_edit(widget, title):
     widget.title_edit.setText(title)
     widget.title_edit.textEdited.emit(title)
+
+
+def query_edit(widget, text, *, fire=False):
+    widget.query.setFocus()
+    widget.query.setText(text)
+    widget.query.textEdited.emit(text)
+    if fire:
+        widget.autocomplete._timer.stop()
+        widget.autocomplete._search()
+
+
+def add_tag(widget, tag):
+    widget.tag_entry.setText(tag)
+    widget.tag_button.click()
 
 
 @pytest.mark.parametrize(("key", "value"), [
@@ -171,7 +190,7 @@ def test_disconnected_loading_and_read_only_without_broadcast_permission(panel, 
     assert "Loading" in widget.status.text()
     pool.drain()
     assert "Read-only" in widget.status.text()
-    assert "Title: Published" in widget.published_summary.text()
+    assert "Title: Published" in widget.published_card.title.text()
     assert not widget.editor.isEnabled()
     widget.apply()
     helix.update_channel_information.assert_not_called()
@@ -187,7 +206,7 @@ def test_refresh_and_channel_update_do_not_overwrite_unsaved_edits(panel, twitch
     helix.get_channel_information.return_value = channel(title="Newer Twitch")
     pool.complete()
     assert widget.title_edit.text() == "Local Draft"
-    assert "Title: Newer Twitch" in widget.published_summary.text()
+    assert "Title: Newer Twitch" in widget.published_card.title.text()
     widget.observe_event(event("200"))
     widget.observe_event(event(transport=TwitchEventTransport.SIMULATOR))
     assert not pool.jobs
@@ -200,8 +219,9 @@ def test_refresh_and_channel_update_do_not_overwrite_unsaved_edits(panel, twitch
     assert not widget.apply_button.isEnabled()
     helix.get_channel_information.return_value = channel(title="Newest Twitch", tags=["NoTagsInEvent"])
     pool.drain()
-    assert "Title: Newest Twitch" in widget.published_summary.text()
-    assert "Tags: NoTagsInEvent" in widget.published_summary.text()
+    assert "Title: Newest Twitch" in widget.published_card.title.text()
+    assert "Tags: 1" in widget.published_card.details.text()
+    assert "NoTagsInEvent" in widget.published_card.details.toolTip()
     assert widget.title_edit.text() == "Local Draft"
     widget.apply_button.click()
     pool.drain()
@@ -217,22 +237,206 @@ def test_search_rejects_stale_results_and_selection_uses_stable_id(panel, twitch
     _, _, helix = twitch
     widget.show()
     pool.drain()
-    widget.query.setText("first")
-    widget.search_button.click()
-    widget.query.setText("second")
-    widget.search_button.click()
+    query_edit(widget, "first", fire=True)
+    query_edit(widget, "second", fire=True)
     helix.search_categories.side_effect = lambda query, _token: [
         {"id": "20" if query == "second" else "30", "name": query},
     ]
-    pool.complete(1)
+    assert len(pool.jobs) == 1
     pool.complete()
-    assert widget.search_results.findText("first") == -1
-    widget.search_results.setCurrentIndex(widget.search_results.findText("second"))
-    widget.use_category.click()
-    assert widget.category.text() == "second"
+    popup = widget.autocomplete.popup
+    assert not popup.findItems("first", Qt.MatchFlag.MatchExactly)
+    pool.complete()
+    assert not popup.findItems("first", Qt.MatchFlag.MatchExactly)
+    assert popup.item(0).data(Qt.ItemDataRole.UserRole).identifier == "20"
+    assert widget.category.text() == "Original"
+    QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=popup.visualItemRect(popup.item(0)).center())
+    assert widget.category.text() == "Draft: second"
     assert "Unsaved draft: Category" in widget.draft_summary.text()
-    assert "Category: Original" in widget.published_summary.text()
+    assert "Category: Original" in widget.published_card.category.text()
     helix.update_channel_information.assert_not_called()
+
+
+@pytest.mark.parametrize(("anchor", "height", "above"), [
+    (QRect(-400, 100, 190, 28), 420, False),
+    (QRect(-40, 715, 240, 28), 420, True),
+    (QRect(-750, 460, 500, 28), 900, True),
+])
+def test_dropdown_selects_useful_side_and_stays_inside_work_area(anchor, height, above):
+    bounds = QRect(-700, 40, 700, 720)
+    rect = dropdown_geometry(anchor, bounds, height)
+    assert bounds.contains(rect)
+    assert (rect.bottom() < anchor.top()) if above else (rect.top() > anchor.bottom())
+    assert rect.height() <= height
+
+
+def test_debounced_popup_does_not_reflow_and_enter_is_a_noop(panel, twitch):
+    widget, pool = panel
+    _, _, helix = twitch
+    helix.search_categories.return_value = [{"id": str(i), "name": f"Game {i}"} for i in range(20, 33)]
+    widget.show()
+    pool.drain()
+    QApplication.processEvents()
+    title_edit(widget, "Local title")
+    assert widget.apply_button.isEnabled()
+    spy = QSignalSpy(widget.autocomplete.search_requested)
+    returns = QSignalSpy(widget.query.returnPressed)
+    original_geometry = widget.tag_entry.geometry()
+    query_edit(widget, "G")
+    query_edit(widget, "Ga")
+    assert not pool.jobs
+    assert spy.count() == 0
+    QTest.keyClick(widget.query, Qt.Key.Key_Return)
+    assert not pool.jobs and returns.count() == 0
+    assert spy.wait(1500)
+    assert spy.count() == 1 and spy.at(0)[1] == "Ga"
+    pool.drain()
+    popup = widget.autocomplete.popup
+    assert popup.isWindow() and popup.isVisible()
+    assert popup.count() == 10
+    assert not popup.item(0).icon().isNull()
+    assert widget.tag_entry.geometry() == original_geometry
+    assert widget.query.screen().availableGeometry().contains(popup.geometry())
+    popup.setCurrentRow(0)
+    QTest.keyClick(widget.query, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+    assert returns.count() == 0 and popup.isVisible()
+    assert widget.category.text() == "Original"
+    assert widget.apply_button.isEnabled()
+    assert widget.draft_summary.text() == "Unsaved draft: Title"
+    QTest.keyClick(widget.query, Qt.Key.Key_Escape)
+    assert not popup.isVisible()
+    helix.update_channel_information.assert_not_called()
+
+
+def test_outside_click_dismisses_loading_and_late_reply_cannot_reopen(panel, twitch):
+    widget, pool = panel
+    _, _, helix = twitch
+    widget.show()
+    pool.drain()
+    helix.search_categories.return_value = [{"id": "20", "name": "Late result"}]
+    query_edit(widget, "Late", fire=True)
+    assert widget.autocomplete.popup.isVisible()
+    QTest.mouseClick(widget.title_edit, Qt.MouseButton.LeftButton)
+    assert not widget.autocomplete.popup.isVisible()
+    pool.drain()
+    assert not widget.autocomplete.popup.isVisible()
+    assert widget.category.text() == "Original"
+
+
+def test_title_counter_retains_over_limit_input_and_blocks_apply(panel, twitch):
+    widget, pool = panel
+    _, _, helix = twitch
+    widget.show()
+    pool.drain()
+    widget.title_edit.clear()
+    QTest.keyClicks(widget.title_edit, "T" * 141)
+    assert widget.title_edit.text() == "T" * 141
+    assert widget.title_counter.text().startswith("141 / 140")
+    assert "enter 1–140" in widget.title_counter.text()
+    assert not widget.apply_button.isEnabled()
+    widget.refresh()
+    pool.drain()
+    assert widget.title_edit.text() == "T" * 141
+    assert "Title: Published" in widget.published_card.title.text()
+    QTest.keyClick(widget.title_edit, Qt.Key.Key_Backspace)
+    assert widget.title_counter.text() == "140 / 140"
+    assert widget.apply_button.isEnabled()
+    helix.update_channel_information.assert_not_called()
+
+
+def test_tag_cards_add_remove_limit_and_keep_published_values_separate(panel, twitch):
+    widget, pool = panel
+    _, _, helix = twitch
+    widget.show()
+    pool.drain()
+    remove = widget.tag_cards.findChild(QToolButton)
+    assert remove.accessibleName() == "Remove tag OriginalTag"
+    remove.click()
+    assert widget.tag_count.text() == "0 / 10 tags"
+    assert "Tags: 1" in widget.published_card.details.text()
+    add_tag(widget, "NewTag")
+    add_tag(widget, "newtag")
+    assert "distinct tags" in widget.tag_feedback.text()
+    add_tag(widget, "not valid")
+    assert "distinct tags" in widget.tag_feedback.text()
+    add_tag(widget, "a" * 26)
+    assert "distinct tags" in widget.tag_feedback.text()
+    for i in range(9):
+        add_tag(widget, f"Tag{i}")
+    assert widget.tag_count.text() == "10 / 10 tags"
+    add_tag(widget, "Extra")
+    assert not widget.tag_button.isEnabled()
+    assert "Extra" not in widget.tag_cards.tags
+    widget.refresh()
+    pool.drain()
+    assert len(widget.tag_cards.tags) == 10
+    assert widget.draft_summary.text() == "Unsaved draft: Tags"
+    widget.discard_button.click()
+    assert widget.tag_cards.tags == ("OriginalTag",)
+    helix.update_channel_information.assert_not_called()
+
+
+def test_published_artwork_uses_category_id_and_separates_missing_and_stale_art(panel, twitch, monkeypatch):
+    widget, pool = panel
+    _, auth, helix = twitch
+    url = "https://static-cdn.jtvnw.net/ttv-boxart/game-{width}x{height}.jpg"
+    rendered = "https://static-cdn.jtvnw.net/ttv-boxart/game-80x112.jpg"
+    assert category_art_url(url) == rendered
+    assert not category_art_url("https://static-cdn.jtvnw.net.example.org/ttv-boxart/cover.jpg")
+    assert not category_art_url("http://static-cdn.jtvnw.net/ttv-boxart/cover.jpg")
+    get_image = Mock()
+    monkeypatch.setattr(widget._artwork, "request", get_image)
+    helix.get_category.return_value = {"id": "10", "box_art_url": url}
+    widget.show()
+    pool.drain()
+    helix.get_category.assert_called_once_with("10", auth.token)
+    get_image.assert_called_once_with(rendered)
+    assert not widget.published_card.cover.pixmap().isNull()
+    cover = QPixmap(40, 56)
+    cover.fill(QColor("green"))
+    widget._artwork._cache[rendered] = cover
+    widget._artwork.ready.emit(rendered)
+    assert widget.published_card.cover.pixmap().toImage().pixelColor(12, 12) == QColor("green")
+    helix.get_channel_information.return_value = channel(game_id="20", game_name="New category")
+    helix.get_category.return_value = None
+    widget.refresh()
+    pool.drain()
+    widget._artwork.ready.emit(rendered)
+    assert widget.published_card.category.text() == "Category: New category"
+    assert widget.published_card.cover.pixmap().toImage().pixelColor(12, 12) != QColor("green")
+
+
+def test_tag_cards_wrap_at_narrow_width_without_clipping_remove_buttons(panel):
+    widget, pool = panel
+    widget.resize(255, 640)
+    widget.show()
+    pool.drain()
+    for tag in ("W" * 25, "ShortTag", "Third"):
+        add_tag(widget, tag)
+    QApplication.processEvents()
+    tag_cards = widget.tag_cards
+    assert widget.findChild(QScrollArea).horizontalScrollBar().maximum() == 0
+    cards = [card for card in tag_cards.findChildren(QFrame, "streamTagCard") if not card.isHidden()]
+    assert len(cards) == 4
+    assert len({card.y() for card in cards}) > 1
+    for card in cards:
+        assert tag_cards.rect().contains(card.geometry())
+        assert card.rect().contains(card.findChild(QToolButton).geometry())
+
+
+def test_lookup_art_only_accepts_the_requested_category(twitch, monkeypatch):
+    service, auth, _ = twitch
+    client = TwitchHelixClient()
+    request = Mock(return_value={"data": [
+        {"id": "other", "name": "Different category"},
+        {"id": "10", "box_art_url": "artwork", "name": "Expected"},
+    ]})
+    monkeypatch.setattr(client, "_read_json", request)
+    service.helix = client
+    assert service.stream_information.category_art(auth.token, "10") == "artwork"
+    sent = request.call_args.args[0]
+    assert sent.get_method() == "GET"
+    assert sent.full_url.endswith("/helix/games?id=10")
 
 
 def test_only_readback_verified_fields_are_cleared_even_after_ambiguous_failure(panel, twitch):
@@ -241,7 +445,7 @@ def test_only_readback_verified_fields_are_cleared_even_after_ambiguous_failure(
     widget.show()
     pool.drain()
     title_edit(widget, "Edited")
-    widget.tags_edit.setPlainText("NewTag")
+    add_tag(widget, "NewTag")
     helix.get_channel_information.side_effect = [channel(), channel(title="Edited")]
     helix.update_channel_information.side_effect = URLError("mocked lost response")
     widget.apply_button.click()
@@ -252,7 +456,7 @@ def test_only_readback_verified_fields_are_cleared_even_after_ambiguous_failure(
     assert "Verified on Twitch: Title" in widget.feedback.text()
     assert "Not verified: Tags" in widget.feedback.text()
     assert widget.draft_summary.text() == "Unsaved draft: Tags"
-    assert widget.tags_edit.toPlainText() == "NewTag"
+    assert widget.tag_cards.tags == ("OriginalTag", "NewTag")
     helix.update_channel_information.assert_called_once()
 
 
@@ -269,7 +473,7 @@ def test_rejected_write_or_unavailable_readback_never_reports_success(panel, twi
     assert "HTTP 400" in widget.feedback.text()
     assert "Could not verify published changes" in widget.feedback.text()
     assert "Verified on Twitch:" not in widget.feedback.text()
-    assert "Last verified on Twitch" in widget.published_summary.text()
+    assert "Last verified on Twitch" in widget.published_card.heading.text()
     assert not widget.apply_button.isEnabled()
     assert widget.title_edit.text() == "Draft"
 
@@ -288,7 +492,7 @@ def test_eventsub_during_apply_checks_current_state_without_another_patch(panel,
     assert widget.title_edit.text() == "Draft"
     assert "Verified on Twitch:" not in widget.feedback.text()
     pool.drain()
-    assert "Title: External" in widget.published_summary.text()
+    assert "Title: External" in widget.published_card.title.text()
     assert "Not verified: Title" in widget.feedback.text()
     assert widget.title_edit.text() == "Draft"
     helix.update_channel_information.assert_called_once()
@@ -313,7 +517,7 @@ def test_account_replacement_keeps_drafts_separate_and_rejects_a_queued_write(pa
     widget.session_changed()
     pool.drain()
     assert widget.title_edit.text() == "A draft"
-    assert "Title: Account 100" in widget.published_summary.text()
+    assert "Title: Account 100" in widget.published_card.title.text()
 
 
 def test_completed_read_from_old_account_is_never_displayed_after_switch(panel, twitch):
@@ -324,7 +528,7 @@ def test_completed_read_from_old_account_is_never_displayed_after_switch(panel, 
     auth.token = token_for("200")
     widget.session_changed()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
-    assert "Published" not in widget.published_summary.text()
+    assert "Published" not in widget.published_card.title.text()
     assert not widget.editor.isEnabled()
     helix.get_channel_information.return_value = channel("200", title="Other Channel")
     pool.drain()

@@ -20,6 +20,7 @@ FIELD_NAMES = {
 class Category:
     identifier: str
     name: str = field(compare=False)
+    art_url: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,8 +121,16 @@ class TwitchStreamInformationService:
         for item in raw[:20]:
             identifier, name = item.get("id"), item.get("name")
             if isinstance(identifier, str) and identifier.isascii() and identifier.isdecimal() and isinstance(name, str) and name.strip():
-                results.setdefault(identifier, Category(identifier, name))
+                artwork = item.get("box_art_url")
+                results.setdefault(identifier, Category(identifier, name, artwork if isinstance(artwork, str) else ""))
         return tuple(results.values())
+
+    def category_art(self, token, identifier):
+        self._require_session(token)
+        raw = twitch_request(lambda: self._twitch.helix.get_category(identifier, token), write=False)
+        self._require_session(token)
+        artwork = raw.get("box_art_url") if isinstance(raw, dict) and raw.get("id") == identifier else None
+        return artwork if isinstance(artwork, str) else ""
 
     def apply(self, token, edits, cancellation=None):
         self._require_session(token, write=True)

@@ -1,10 +1,10 @@
 """Twitch's Live dock; Core owns only its placement and visibility."""
 from functools import partial
 
-from PySide6.QtCore import QObject, QRunnable, QSignalBlocker, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QRunnable, QSignalBlocker, QThreadPool, Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QBoxLayout, QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLineEdit,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from products.hub.automation.cancellation import AutomationCancellation
@@ -14,6 +14,10 @@ from products.hub.twitch.general_catalog import LANGUAGES
 from products.hub.twitch.models import TwitchEventTransport
 from products.hub.twitch.stream_information import (
     Category, FIELD_NAMES, LABEL_NAMES, MANAGE_SCOPE, StreamEdit, normalize_stream_edit,
+)
+from products.hub.modules.bundled.twitch.stream_information_widgets import (
+    CategoryArtwork, CategoryAutocomplete, PublishedInformationCard, TagCards, WrappingCheckCaption,
+    category_art_url, plain_label as _label,
 )
 from products.hub.ui.page_header import PageHeader
 from shared.streamhouse_runtime.logger import Logger
@@ -41,13 +45,6 @@ class _Job(QRunnable):
             self.signals.completed.emit(self.serial, value, "")
 
 
-def _label(text=""):
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    return label
-
-
 def _names(keys):
     return ", ".join(FIELD_NAMES[key] for key in keys)
 
@@ -65,6 +62,11 @@ class TwitchStreamInformationPanel(QWidget):
         self._jobs = {}
         self._state_request = None
         self._search_request = None
+        self._search_generation = None
+        self._next_search = None
+        self._art_request = None
+        self._art_id = ""
+        self._art_url = ""
         self._refresh_again = False
         self._verification = None
         self._applying = set()
@@ -74,6 +76,8 @@ class TwitchStreamInformationPanel(QWidget):
         self._published = None
         self._fresh = False
         self._feedback = ""
+        self._artwork = CategoryArtwork(self)
+        self._artwork.ready.connect(self._published_art_changed)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -81,61 +85,74 @@ class TwitchStreamInformationPanel(QWidget):
         scroll.setWidgetResizable(True)
         content = QWidget()
         layout = QVBoxLayout(content)
-        header = PageHeader("Twitch Stream Information", "Edit the broadcaster’s published stream settings.", content)
+        header = PageHeader("Stream Info", parent=content)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         header.add_action(self.refresh_button)
         layout.addWidget(header)
         self.status = _label()
         self.feedback = _label()
-        self.published_summary = _label()
+        self.published_card = PublishedInformationCard()
         self.draft_summary = _label()
-        for label in (self.status, self.feedback, self.published_summary, self.draft_summary):
+        for label in (self.status, self.feedback, self.published_card, self.draft_summary):
             layout.addWidget(label)
 
         self.editor = QWidget()
-        form = QFormLayout(self.editor)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form = self._form = QFormLayout(self.editor)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.title_edit = QLineEdit()
-        self.title_edit.setMaxLength(140)
         self.title_edit.textEdited.connect(partial(self._edit, "title"))
-        form.addRow("Title", self.title_edit)
+        self.title_counter = _label()
+        self.title_counter.setAccessibleName("Stream title character count")
+        title_layout = QVBoxLayout()
+        title_layout.setSpacing(3)
+        title_layout.addWidget(self.title_edit)
+        title_layout.addWidget(self.title_counter)
+        form.addRow("Title", title_layout)
 
         category_layout = QVBoxLayout()
         self.category = _label()
-        category_layout.addWidget(self.category)
+        category_policy = self.category.sizePolicy()
+        category_policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
+        self.category.setSizePolicy(category_policy)
         self.query = QLineEdit()
         self.query.setMaxLength(100)
         self.query.setPlaceholderText("Search Twitch categories")
-        self.query.textChanged.connect(self._query_changed)
-        self.query.returnPressed.connect(self.search)
-        self.search_button = QPushButton("Search")
-        self.search_button.clicked.connect(self.search)
+        self.autocomplete = CategoryAutocomplete(self.query, self._artwork)
+        self.autocomplete.search_requested.connect(self._queue_search)
+        self.autocomplete.selected.connect(partial(self._edit, "game_id"))
+        scroll.verticalScrollBar().valueChanged.connect(self.autocomplete.dismiss)
+        scroll.horizontalScrollBar().valueChanged.connect(self.autocomplete.dismiss)
         category_layout.addWidget(self.query)
-        category_layout.addWidget(self.search_button)
-        self.search_results = QComboBox()
-        self.search_results.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.search_results.setAccessibleName("Category search results")
-        self.search_results.currentIndexChanged.connect(self._category_buttons)
-        self.search_status = _label()
-        category_layout.addWidget(self.search_status)
-        category_layout.addWidget(self.search_results)
         category_actions = QHBoxLayout()
-        self.use_category = QPushButton("Use Selected")
-        self.use_category.clicked.connect(self._choose_category)
-        self.clear_category = QPushButton("Clear Category")
+        self.clear_category = QPushButton("Clear")
+        self.clear_category.setAccessibleName("Clear Category")
         self.clear_category.clicked.connect(lambda: self._edit("game_id", Category("", "")))
-        category_actions.addWidget(self.use_category)
+        category_actions.addWidget(self.category, 1)
         category_actions.addWidget(self.clear_category)
         category_layout.addLayout(category_actions)
         form.addRow("Category", category_layout)
 
-        self.tags_edit = QPlainTextEdit()
-        self.tags_edit.setPlaceholderText("One tag per line (up to 10)")
-        self.tags_edit.setMaximumHeight(100)
-        self.tags_edit.textChanged.connect(lambda: self._edit("tags", self.tags_edit.toPlainText()))
-        form.addRow("Tags", self.tags_edit)
+        tags_layout = QVBoxLayout()
+        tags_layout.setSpacing(4)
+        self.tag_count = _label()
+        self.tag_cards = TagCards()
+        self.tag_cards.removed.connect(self._remove_tag)
+        self.tag_entry = QLineEdit()
+        self.tag_entry.setPlaceholderText("New tag")
+        self.tag_button = QPushButton("Add")
+        self.tag_entry.textChanged.connect(self._tag_input_changed)
+        self.tag_button.clicked.connect(self._add_tag)
+        self.tag_feedback = _label()
+        tags_input = QHBoxLayout()
+        tags_input.addWidget(self.tag_entry, 1)
+        tags_input.addWidget(self.tag_button)
+        tags_layout.addWidget(self.tag_count)
+        tags_layout.addWidget(self.tag_cards)
+        tags_layout.addLayout(tags_input)
+        tags_layout.addWidget(self.tag_feedback)
+        form.addRow("Tags", tags_layout)
 
         self.language = QComboBox()
         self.language.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -149,13 +166,17 @@ class TwitchStreamInformationPanel(QWidget):
         self.label_checks = {}
         for key, name in LABEL_NAMES.items():
             # Checkbox captions are fixed, not sourced from Twitch.
-            check = self.label_checks[key] = QCheckBox(name)
+            check = self.label_checks[key] = QCheckBox()
+            check.setAccessibleName(name)
             check.toggled.connect(partial(self._edit, key))
-            labels_layout.addWidget(check)
+            row = QHBoxLayout()
+            row.addWidget(check, alignment=Qt.AlignmentFlag.AlignTop)
+            row.addWidget(WrappingCheckCaption(name, check), 1)
+            labels_layout.addLayout(row)
         labels_layout.addWidget(_label("Mature-Rated Games is assigned by Twitch."))
         form.addRow("Classification", labels_layout)
         layout.addWidget(self.editor)
-        actions = QHBoxLayout()
+        actions = self._actions = QBoxLayout(QBoxLayout.Direction.TopToBottom)
         self.apply_button = QPushButton("Apply Changes")
         self.apply_button.clicked.connect(self.apply)
         self.discard_button = QPushButton("Discard Draft")
@@ -165,8 +186,24 @@ class TwitchStreamInformationPanel(QWidget):
         layout.addLayout(actions)
         layout.addStretch()
         scroll.setWidget(content)
+        self._viewport = scroll.viewport()
+        self._viewport.installEventFilter(self)
         root.addWidget(scroll)
         self._render()
+
+    def eventFilter(self, watched, event):
+        if watched is self._viewport and event.type() == QEvent.Type.Resize:
+            width = event.size().width()
+            compact = width < max(
+                380, self.apply_button.minimumSizeHint().width() + self.discard_button.minimumSizeHint().width() + 30,
+            )
+            self._form.setRowWrapPolicy(
+                QFormLayout.RowWrapPolicy.WrapAllRows if compact else QFormLayout.RowWrapPolicy.WrapLongRows
+            )
+            self._actions.setDirection(
+                QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
+            )
+        return super().eventFilter(watched, event)
 
     def _current_token(self):
         auth = self._twitch.auth
@@ -191,12 +228,15 @@ class TwitchStreamInformationPanel(QWidget):
         self._token = token
         self._epoch += 1
         self._state_request = self._search_request = self._verification = None
+        self._next_search = self._art_request = None
+        self._art_id = self._art_url = ""
         self._refresh_again = False
         self._published = None
         self._fresh = False
         self._feedback = ""
+        self.autocomplete.dismiss()
         self.query.clear()
-        self._query_changed()
+        self.tag_entry.clear()
         self._render()
         if self.isVisible():
             self._read()
@@ -216,6 +256,8 @@ class TwitchStreamInformationPanel(QWidget):
 
     def shutdown(self):
         self._closed = True
+        self.autocomplete.dismiss()
+        self._artwork.shutdown()
         for _, _, _, _, cancel, _ in self._jobs.values():
             if cancel is not None:
                 cancel.cancel("Hub is shutting down.")
@@ -243,12 +285,15 @@ class TwitchStreamInformationPanel(QWidget):
         self._jobs[serial] = (job, kind, self._epoch, self._revision, cancel, owner)
         if kind == "search":
             self._search_request = serial
+        elif kind == "art":
+            self._art_request = serial
         else:
             self._state_request = serial
             if kind == "apply":
                 self._applying.add(owner)
         job.signals.completed.connect(self._completed, Qt.ConnectionType.QueuedConnection)
-        self._render_status()
+        if kind != "art":
+            self._render_status()
         self._pool.start(job)
 
     @Slot()
@@ -265,33 +310,68 @@ class TwitchStreamInformationPanel(QWidget):
             return
         self._start("read", partial(self._service.read, self._token))
 
-    @Slot()
-    def search(self):
+    @Slot(int, str)
+    def _queue_search(self, generation, query):
         self.session_changed()
-        if self._closed or self._token is None or not self.editor.isEnabled() or not self.query.text().strip():
+        if self._closed or self._token is None or not self.autocomplete.accepts(generation):
             return
         if self._search_request is not None:
+            self._next_search = (generation, query)
             return
-        self.search_results.clear()
-        self.search_status.setText("Searching Twitch…")
-        self._start("search", partial(self._service.search, self._token, self.query.text()))
+        self._search_generation = generation
+        self._start("search", partial(self._service.search, self._token, query))
+
+    def _load_published_art(self):
+        data = self._published
+        category = data.category if data is not None else None
+        identifier = category.identifier if category is not None else ""
+        if identifier == self._art_id:
+            return
+        self._art_id = identifier
+        self._art_url = ""
+        self._art_request = None
+        self.published_card.set_art(self._artwork.fallback)
+        if identifier and self._token is not None:
+            self._start("art", partial(self._service.category_art, self._token, identifier))
+
+    @Slot(str)
+    def _published_art_changed(self, url):
+        if not self._closed and url == self._art_url:
+            self.published_card.set_art(self._artwork.pixmap(url))
+
+    def _tags(self):
+        value = self._value("tags") if self._published is not None else ()
+        return tuple(value.splitlines()) if isinstance(value, str) else value
+
+    def _sync_tags(self):
+        tags = self._tags()
+        self.tag_cards.set_tags(tags)
+        self.tag_count.setText(f"{len(tags)} / 10 tags")
+        self.tag_button.setEnabled(len(tags) < 10 and bool(self.tag_entry.text().strip()))
 
     @Slot()
-    def _query_changed(self):
-        self._search_request = None
-        self.search_results.clear()
-        self.search_status.clear()
-        self._category_buttons()
+    def _tag_input_changed(self):
+        self.tag_feedback.clear()
+        self._sync_tags()
 
     @Slot()
-    def _category_buttons(self):
-        self.use_category.setEnabled(isinstance(self.search_results.currentData(), Category))
-        self.search_button.setEnabled(self._search_request is None and bool(self.query.text().strip()))
+    def _add_tag(self):
+        if not self.editor.isEnabled() or not (tag := self.tag_entry.text().strip()):
+            return
+        try:
+            if len(tag.splitlines()) != 1:
+                raise TwitchActionError("Add one tag at a time.")
+            tags = normalize_stream_edit("tags", "\n".join((*self._tags(), tag)))
+        except TwitchActionError as error:
+            self.tag_feedback.setText(str(error))
+            return
+        self._edit("tags", "\n".join(tags))
+        self.tag_entry.clear()
 
-    @Slot()
-    def _choose_category(self):
-        if isinstance(value := self.search_results.currentData(), Category):
-            self._edit("game_id", value)
+    @Slot(str)
+    def _remove_tag(self, tag):
+        self.tag_feedback.clear()
+        self._edit("tags", "\n".join(value for value in self._tags() if value != tag))
 
     @Slot()
     def apply(self):
@@ -315,6 +395,8 @@ class TwitchStreamInformationPanel(QWidget):
         self.session_changed()
         if self._token is not None and self._token.user_id not in self._applying:
             self._draft().clear()
+            self.tag_entry.clear()
+            self.tag_feedback.clear()
             self._feedback = ""
             self._render()
 
@@ -325,7 +407,7 @@ class TwitchStreamInformationPanel(QWidget):
         draft = self._draft()
         base = self._published.value(key)
         try:
-            matches = normalize_stream_edit(key, value) == base
+            matches = (key != "title" or len(value) <= 140) and normalize_stream_edit(key, value) == base
         except TwitchActionError:
             matches = False
         if matches:
@@ -335,6 +417,8 @@ class TwitchStreamInformationPanel(QWidget):
         self._feedback = ""
         if key == "game_id":
             self._show_category()
+        if key == "tags":
+            self._sync_tags()
         self._render_status()
 
     @Slot(int, object, str)
@@ -356,13 +440,17 @@ class TwitchStreamInformationPanel(QWidget):
             if self._search_request != serial:
                 return
             self._search_request = None
-            self.search_results.clear()
-            if value:
-                self.search_results.addItem("Choose a result…", None)
-                for category in value:
-                    self.search_results.addItem(category.name, category)
-            self.search_status.setText(error or ("" if value else "No matching categories."))
-            self._category_buttons()
+            self.autocomplete.show_results(self._search_generation, value or (), error)
+            pending, self._next_search = self._next_search, None
+            if pending is not None:
+                self._queue_search(*pending)
+            return
+        if kind == "art":
+            if self._art_request == serial:
+                self._art_request = None
+                self._art_url = category_art_url(value or "")
+                self._published_art_changed(self._art_url)
+                self._artwork.request(self._art_url)
             return
         if self._state_request != serial:
             return
@@ -399,7 +487,7 @@ class TwitchStreamInformationPanel(QWidget):
         draft = self._draft()
         for key, edit in list(draft.items()):
             try:
-                if normalize_stream_edit(key, edit.desired) == self._published.value(key):
+                if (key != "title" or len(edit.desired) <= 140) and normalize_stream_edit(key, edit.desired) == self._published.value(key):
                     del draft[key]
             except TwitchActionError:
                 pass  # Keep invalid local input visible so it can be corrected.
@@ -418,8 +506,14 @@ class TwitchStreamInformationPanel(QWidget):
         return (
             not self._closed and self._token is not None and MANAGE_SCOPE in self._token.scopes
             and self._fresh and self._state_request is None and self._token.user_id not in self._applying
-            and bool(self._draft())
+            and bool(self._draft()) and not self._title_invalid()
         )
+
+    def _title_invalid(self):
+        if "title" not in self._draft():
+            return False
+        value = self.title_edit.text()
+        return len(value) > 140 or not value.strip()
 
     def _value(self, key):
         draft = self._draft()
@@ -427,18 +521,15 @@ class TwitchStreamInformationPanel(QWidget):
 
     def _show_category(self):
         label = self._value("game_id").name if self._published is not None else ""
-        self.category.setText(label or "No category")
+        self.category.setText(f"Draft: {label or 'No category'}" if "game_id" in self._draft() else label or "No category")
+        self.clear_category.setEnabled(bool(label))
 
     def _render(self):
         data = self._published
-        with QSignalBlocker(self.title_edit), QSignalBlocker(self.tags_edit), QSignalBlocker(self.language):
+        with QSignalBlocker(self.title_edit), QSignalBlocker(self.language):
             title = self._value("title") if data else ""
-            tags = self._value("tags") if data else ()
-            tags = tags if isinstance(tags, str) else "\n".join(tags)
             if self.title_edit.text() != title:
                 self.title_edit.setText(title)
-            if self.tags_edit.toPlainText() != tags:
-                self.tags_edit.setPlainText(tags)
             code = self._value("broadcaster_language") if data else ""
             index = self.language.findData(code)
             if index < 0:
@@ -450,7 +541,9 @@ class TwitchStreamInformationPanel(QWidget):
             with QSignalBlocker(box):
                 box.setChecked(bool(data and self._value(key)))
         self._show_category()
+        self._sync_tags()
         self._render_status()
+        self._load_published_art()
 
     def _render_status(self):
         draft, data = self._draft(), self._published
@@ -474,17 +567,16 @@ class TwitchStreamInformationPanel(QWidget):
             label_lookup = {key.removeprefix("label:"): name for key, name in LABEL_NAMES.items()}
             labels = ", ".join(label_lookup.get(key, "Mature-Rated Games" if key == "MatureGame" else key)
                                for key in sorted(data.labels))
-            prefix = "Published on Twitch" if self._fresh else "Last verified on Twitch"
-            self.published_summary.setText(
-                f"{prefix}\nTitle: {data.title or '—'}\nCategory: {data.category.name or '—'}"
-                f"\nTags: {', '.join(data.tags) or '—'}\nLanguage: {LANGUAGES.get(data.language, data.language) or '—'}"
-                f"\nClassification: {labels or 'None'}"
-            )
+            self.published_card.show_values(data, self._fresh, LANGUAGES.get(data.language, data.language), labels)
         else:
-            self.published_summary.clear()
+            self.published_card.show_values(None, False, "", "")
+        invalid_title = self._title_invalid()
+        self.title_counter.setText(
+            f"{len(self.title_edit.text())} / 140" + (" — enter 1–140 characters" if invalid_title else "")
+        )
+        self.title_counter.setStyleSheet("color:#ff9b9b;" if invalid_title else "color:palette(midlight);")
         self.draft_summary.setText(f"Unsaved draft: {_names(draft)}" if draft else "No unsaved changes.")
         self.editor.setEnabled(not self._closed and managing and data is not None and not applying)
         self.refresh_button.setEnabled(not self._closed and self._token is not None and self._state_request is None)
         self.apply_button.setEnabled(self._can_apply())
         self.discard_button.setEnabled(not self._closed and bool(draft) and not applying)
-        self._category_buttons()

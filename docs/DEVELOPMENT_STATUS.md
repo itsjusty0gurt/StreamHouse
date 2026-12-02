@@ -85,6 +85,19 @@ trigger entries remain. No live Twitch writes were performed. Manual
 offline acceptance and authenticated verification remain pending; the
 historical native `0xC0000005` is unresolved and deferred.
 
+The Pass 4 UI polish keeps the same draft, conflict, and write verification
+paths. The dock now has a compact published card, cover art with a fallback,
+a live title counter, a screen-bounded click-to-select category dropdown,
+and removable tag cards. Category search is debounced; Enter never selects
+or applies changes. The polish uses the existing Search Categories call and
+adds only a read-only category-by-ID lookup for the published cover. No new
+permissions or saved-data formats were added. See the Twitch guide for the
+signed-out acceptance checklist and its limits. The final polish gate passed
+273 focused tests and 16 subtests, then 1,980 tests and 518 subtests in one
+uninterrupted run (exit 0; no failures, errors, skips, or native exits).
+All six changed Python files compiled and Git diff checks passed. Packaged
+visual acceptance and authenticated Twitch verification remain pending.
+
 **Twitch Pass 3 — Engagement UI and Activity Feed; offline accepted and merged into `develop`.**
 The Twitch workspace adds Polls, Predictions, and read-only Hype Train in
 the Engagement tab. The broadcaster's current or latest results come from

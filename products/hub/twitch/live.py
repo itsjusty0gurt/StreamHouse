@@ -42,6 +42,7 @@ class TwitchHelixClient:
     FOLLOWED_STREAMS_URL = "https://api.twitch.tv/helix/streams/followed"
     CHANNELS_URL = "https://api.twitch.tv/helix/channels"
     SEARCH_CATEGORIES_URL = "https://api.twitch.tv/helix/search/categories"
+    GAMES_URL = "https://api.twitch.tv/helix/games"
     FOLLOWERS_URL = "https://api.twitch.tv/helix/channels/followers"
     CHANNEL_SUBSCRIPTIONS_URL = "https://api.twitch.tv/helix/subscriptions"
     CHATTERS_URL = "https://api.twitch.tv/helix/chat/chatters"
@@ -880,6 +881,16 @@ class TwitchHelixClient:
         return [
             item for item in payload.get("data", []) if isinstance(item, dict)
         ]
+
+    def get_category(self, category_id: str, token: TwitchToken) -> dict[str, Any] | None:
+        payload = self._read_json(Request(
+            f"{self.GAMES_URL}?{urlencode({'id': category_id})}", headers=self._headers(token),
+        ))
+        records = payload.get("data", [])
+        return next(
+            (record for record in records if isinstance(record, dict) and record.get("id") == category_id),
+            None,
+        ) if isinstance(records, list) else None
 
     def update_channel_information(
         self,

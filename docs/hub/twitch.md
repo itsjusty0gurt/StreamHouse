@@ -755,11 +755,19 @@ Core Live controls. This panel edits the settings published on Twitch.
 **Twitch → Channel Information** still holds locally saved links, schedules,
 rules, and server details.
 
-The panel shows Twitch's last verified values separately from the draft.
-Search for a category and choose **Use Selected** to draft a change by ID.
-Enter one tag per line (up to ten); an intentionally empty tag field removes
-all custom tags. Use the language selector and editable classification
-checkboxes. Twitch sets Mature-Rated Games automatically. Read-only access
+The Published card shows Twitch's last verified title, category and cover,
+language, tag count, and classifications separately from the draft. The
+title editor counts characters up to the 140-character limit and never
+truncates an over-limit draft. Type into category search to get up to ten
+thumbnail suggestions in a floating list. Click a result to draft a change
+by ID. Typing or pressing Enter does not select a category or apply changes.
+Escape and clicks outside the list dismiss it. Missing artwork uses a
+placeholder; the published cover uses Twitch's read-only
+[Get Games](https://dev.twitch.tv/docs/api/reference/games/#get-games) lookup.
+Use **Add** and the tag cards' **×** buttons to edit up to ten distinct tags.
+Removing every card clears the custom tags when applied. Use the language
+selector and editable classification checkboxes. Twitch sets Mature-Rated Games
+automatically. Read-only access
 needs a signed-in broadcaster; editing uses the existing
 `channel:manage:broadcast` permission. No new scope is required.
 
@@ -784,9 +792,12 @@ uncertain result; Hub does not automatically retry the write.
 then open the isolated build from the same session. Stay signed out. Open
 the Live panel, check the disconnected message and disabled Apply, and try
 resize, move, hide, reopen, and Reset to Default Layout. Confirm the saved
-Channel Information page still opens separately. Populated editing, category
-search, stale responses, and outcomes are exercised with mocks. Authenticated
-Helix and EventSub behavior and live writes still require separate verification.
+Channel Information page still opens separately. Signed-out testing cannot
+populate the published card or editor. Mocked tests cover the artwork
+fallback, populated drafts, dropdown placement, Enter/Escape and outside
+clicks, title limits, tag cards, stale responses, and write outcomes.
+Authenticating, live Helix search and artwork delivery, EventSub behavior,
+and real writes are separate verification.
 
 ### Stream overview
 

@@ -973,7 +973,8 @@ def _twitch_entries() -> tuple[WikiEntry, ...]:
                 WikiSection("Published values and drafts", (
                     "Refresh checks Twitch without replacing unsaved edits. Apply Changes sends only edited fields and verifies them against Twitch.",
                     "If Twitch changed an edited field first, compare the published values, then discard and re-enter the edits you still want.",
-                    "Manage Broadcast permission is required to edit. Category searches do not publish changes. Mature-Rated Games is assigned by Twitch.",
+                    "Manage Broadcast permission is required to edit. Click a category suggestion to draft it; Enter does nothing. Use Add or × to edit tag cards.",
+                    "The title counter warns above 140 characters. Mature-Rated Games is assigned by Twitch.",
                     "Saved links, schedules, rules, and server details still belong in Twitch → Channel Information.",
                 )),
             ),
