@@ -4,6 +4,10 @@
 #define AppInstallerBasename "StreamhouseHub-0.3.0-alpha-Setup"
 #define AppExeName "StreamhouseHub.exe"
 
+#if FileExists(AddBackslash(SourcePath) + "..\..\dist\StreamhouseHub\_internal\hub-development-build.json")
+  #error Cannot release a development bundle. Rebuild Hub without -TargetVersion or -Feature.
+#endif
+
 [Setup]
 AppId={{B16DA343-4773-4819-B505-65911DA0675B}
 AppName={#AppName}

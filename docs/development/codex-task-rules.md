@@ -65,6 +65,14 @@ the authoritative compatibility policy in
 
 ## Validation and scope
 
+- Give every packaged Hub development or acceptance build a Dashboard identifier
+  using the existing `tools/build/build_hub.ps1 -TargetVersion <target>`
+  command. For feature/task builds also pass `-Feature "<feature or task>"`;
+  omit it for a Develop build. The label must read
+  `Version <target> — <feature/task or Develop>`. Build official releases
+  without either switch so the Dashboard shows only the release version.
+  Never change `HUB_VERSION`, installer metadata, or other release version
+  fields merely to label a development/acceptance build.
 - Keep the requested scope. Report unrelated findings rather than implementing
   them, and do not add unrelated features.
 - Run focused tests first. Expand regression coverage when shared architecture,

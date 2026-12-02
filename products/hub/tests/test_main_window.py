@@ -786,6 +786,61 @@ class MainWindowTests(unittest.TestCase):
         )
         self.assertFalse(self.window.ad_manager_group.isHidden())
 
+    def test_twitch_chat_history_fills_vertical_space_when_docked_tabbed_and_floating(self) -> None:
+        ui = self.window.ui
+        workspace = self.window.live_workspace
+        chat = workspace.docks["twitch.chat"]
+        activity = workspace.docks["twitch.activity"]
+        composer = ui.twitchSendEdit.parentWidget()
+        layout = ui.twitchChatTabLayout
+        history = ui.twitchChatOutput
+        ui.twitchSendEdit.setText("Unsent draft")
+
+        def check_geometry(*, stacked: bool | None = None) -> None:
+            self.application.processEvents()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            self.assertTrue(composer.isVisible())
+            self.assertEqual(composer.height(), composer.sizeHint().height())
+            self.assertEqual(
+                composer.y() - history.geometry().bottom() - 1, layout.spacing()
+            )
+            self.assertEqual(
+                composer.geometry().bottom(),
+                ui.twitchChatTab.contentsRect().bottom() - layout.contentsMargins().bottom(),
+            )
+            if stacked is not None:
+                self.assertEqual(ui.twitchSendEdit.y() < ui.twitchSendButton.y() - 4, stacked)
+            self.assertEqual(ui.twitchSendEdit.text(), "Unsent draft")
+
+        self.window.resize(1500, 850)
+        self.window.show()
+        self.window.show_live()
+        check_geometry()
+        initial_height = history.height()
+        self.window.resize(1500, 1100)
+        check_geometry()
+        self.assertGreater(history.height(), initial_height)
+
+        workspace.host.tabifyDockWidget(chat, activity)
+        self.assertIn(activity, workspace.host.tabifiedDockWidgets(chat))
+        activity.raise_()
+        self.application.processEvents()
+        chat.raise_()
+        check_geometry()
+
+        chat.setFloating(True)
+        self.assertTrue(chat.isFloating())
+        chat.resize(700, 620)
+        check_geometry(stacked=False)
+        chat.resize(220, 620)
+        check_geometry(stacked=True)
+        chat.resize(700, 620)
+        check_geometry(stacked=False)
+        chat.setFloating(False)
+        self.assertFalse(chat.isFloating())
+        chat.raise_()
+        check_geometry()
+
     def test_stream_information_is_a_live_panel_and_not_the_saved_channel_page(self) -> None:
         workspace = self.window.live_workspace
         dock = workspace.docks["twitch.stream-information"]
@@ -5117,10 +5172,10 @@ class MainWindowTests(unittest.TestCase):
 
         self.assertIsInstance(picker, VariablePickerButton)
         self.assertIs(picker.target, self.window.ui.twitchSendEdit)
-        self.assertIs(
-            self.window.ui.twitchSendLayout.itemAt(1).widget(),
-            picker,
-        )
+        composer = self.window.ui.twitchSendLayout.itemAt(0).widget()
+        self.assertIs(picker.parentWidget(), composer)
+        self.assertIs(self.window.ui.twitchSendEdit.parentWidget(), composer)
+        self.assertIs(self.window.ui.twitchSendButton.parentWidget(), composer)
 
     def test_twitch_chat_command_suggestions_follow_registry_without_sending(self) -> None:
         store = self.twitch_command_trigger_store

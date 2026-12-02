@@ -155,6 +155,7 @@ class DashboardPage(QWidget):
         parent: QWidget | None = None,
         *,
         version: str = HUB_VERSION,
+        development_version_label: str | None = None,
         build_description: str | None = None,
         project_url: str = PROJECT_URL,
         issue_tracker_url: str = ISSUE_TRACKER_URL,
@@ -162,6 +163,7 @@ class DashboardPage(QWidget):
     ) -> None:
         super().__init__(parent)
         self.version = version
+        self._version_label_text = development_version_label or f"Version {version}"
         self.build_description = build_description or current_build_description()
         self.project_url = project_url.strip()
         self.issue_tracker_url = issue_tracker_url.strip()
@@ -266,8 +268,10 @@ class DashboardPage(QWidget):
         self.tagline_label = QLabel(PRODUCT_TAGLINE, panel)
         self.tagline_label.setWordWrap(True)
         self.tagline_label.setStyleSheet("color:#b8b8c2;")
-        self.version_label = QLabel(f"Version {self.version}", panel)
+        self.version_label = QLabel(self._version_label_text, panel)
         self.version_label.setObjectName("dashboardVersion")
+        self.version_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.version_label.setWordWrap(True)
         self.build_label = QLabel(self.build_description, panel)
         self.build_label.setObjectName("dashboardBuild")
         self.build_label.setStyleSheet("color:#9b9ba6;")

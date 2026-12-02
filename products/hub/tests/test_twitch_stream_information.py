@@ -251,7 +251,8 @@ def test_search_rejects_stale_results_and_selection_uses_stable_id(panel, twitch
     assert popup.item(0).data(Qt.ItemDataRole.UserRole).identifier == "20"
     assert widget.category.text() == "Original"
     QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=popup.visualItemRect(popup.item(0)).center())
-    assert widget.category.text() == "Draft: second"
+    assert widget.category.text() == "second"
+    assert widget.category_caption.text() == "Selected draft category"
     assert "Unsaved draft: Category" in widget.draft_summary.text()
     assert "Category: Original" in widget.published_card.category.text()
     helix.update_channel_information.assert_not_called()
@@ -424,6 +425,71 @@ def test_tag_cards_wrap_at_narrow_width_without_clipping_remove_buttons(panel):
         assert card.rect().contains(card.findChild(QToolButton).geometry())
 
 
+def test_editor_has_compact_sections_and_only_meaningful_status_messages(panel):
+    widget, pool = panel
+    widget.resize(255, 580)
+    widget.show()
+    pool.drain()
+    assert "Live updates disconnected" in widget.status.text()
+    widget.connection_changed(True)
+    pool.drain()
+    assert widget.status.isHidden()
+    assert widget.draft_summary.isHidden()
+    sections = [
+        frame for frame in widget.editor.findChildren(QFrame)
+        if frame.property("streamEditSection")
+    ]
+    assert [frame.layout().itemAt(0).widget().text() for frame in sections] == [
+        "Title", "Category", "Tags", "Language", "Content Classification",
+    ]
+    for label in (widget.category, widget.published_card.category, widget.title_counter):
+        assert label.palette().windowText().color().lightness() > 128
+    assert widget.category_caption.text() == "Published category"
+    title_edit(widget, "Local edit")
+    assert widget.draft_summary.isVisible()
+    assert widget.draft_summary.text() == "Unsaved draft: Title"
+    assert widget.title_counter.text() == "10 / 140"
+    widget.discard_button.click()
+    assert widget.draft_summary.isHidden()
+
+
+def test_selected_category_card_uses_current_draft_art_only(panel, twitch, monkeypatch):
+    widget, pool = panel
+    _, _, helix = twitch
+    monkeypatch.setattr(widget._artwork, "request", Mock())
+    widget.show()
+    pool.drain()
+
+    def choose(identifier, name):
+        url = f"https://static-cdn.jtvnw.net/ttv-boxart/{identifier}-{{width}}x{{height}}.jpg"
+        helix.search_categories.return_value = [{"id": identifier, "name": name, "box_art_url": url}]
+        query_edit(widget, name, fire=True)
+        pool.drain()
+        popup = widget.autocomplete.popup
+        QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton,
+                         pos=popup.visualItemRect(popup.item(0)).center())
+        return category_art_url(url)
+
+    previous_url = choose("20", "First Game")
+    current_url = choose("30", "Second Game")
+    assert widget.category.text() == "Second Game"
+    assert widget.category_caption.text() == "Selected draft category"
+    fallback = widget.category_cover.pixmap().toImage().pixelColor(12, 12)
+    cover = QPixmap(40, 56)
+    cover.fill(QColor("green"))
+    widget._artwork._cache[previous_url] = cover
+    widget._artwork.ready.emit(previous_url)
+    assert widget.category_cover.pixmap().toImage().pixelColor(12, 12) == fallback
+    widget._artwork._cache[current_url] = cover
+    widget._artwork.ready.emit(current_url)
+    assert widget.category_cover.pixmap().toImage().pixelColor(12, 12) == QColor("green")
+    assert "Original" in widget.published_card.category.text()
+    widget.clear_category.click()
+    assert widget.category.text() == "No category"
+    assert widget.category_cover.pixmap().toImage().pixelColor(12, 12) == fallback
+    helix.update_channel_information.assert_not_called()
+
+
 def test_lookup_art_only_accepts_the_requested_category(twitch, monkeypatch):
     service, auth, _ = twitch
     client = TwitchHelixClient()
@@ -511,7 +577,7 @@ def test_account_replacement_keeps_drafts_separate_and_rejects_a_queued_write(pa
     pool.complete(1)
     pool.complete()
     assert widget.title_edit.text() == "Account 200"
-    assert widget.draft_summary.text() == "No unsaved changes."
+    assert widget.draft_summary.isHidden()
     helix.update_channel_information.assert_not_called()
     auth.token = token_for()
     widget.session_changed()

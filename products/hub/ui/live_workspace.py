@@ -664,6 +664,7 @@ class LiveWorkspace(QWidget):
         self.host.setObjectName("liveWorkspaceHost")
         self.host.setDockOptions(
             QMainWindow.DockOption.AllowNestedDocks
+            | QMainWindow.DockOption.AllowTabbedDocks
         )
         self._dock_style = _LiveDockStyle()
         self._dock_style.setParent(self.host)

@@ -13,6 +13,9 @@ $executable = Join-Path $bundle "StreamhouseHub.exe"
 if (-not (Test-Path -LiteralPath $executable)) {
     throw "Missing build: $executable. Run tools\build\build_hub.ps1 first."
 }
+if (Test-Path -LiteralPath (Join-Path $bundle "_internal\hub-development-build.json")) {
+    throw "Cannot release a development bundle. Rebuild without -TargetVersion or -Feature."
+}
 
 New-Item -ItemType Directory -Force -Path $releaseDirectory | Out-Null
 $archive = Join-Path $releaseDirectory "StreamhouseHub-$version-windows-x64.zip"

@@ -19,7 +19,7 @@ from shared.streamhouse_runtime.qt_settings import (
     streamhouse_qsettings,
 )
 from products.hub.core.window_state import WindowStateStore
-from products.hub.version import HUB_VERSION
+from products.hub.version import HUB_VERSION, read_bundled_development_label
 from products.hub.modules.bootstrap import create_bundled_module_registry
 
 
@@ -93,6 +93,7 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
     """Create and run the Streamhouse Hub desktop application."""
 
     Logger.timer_start("Application startup")
+    development_version_label = read_bundled_development_label()
 
     Logger.info(
         "Creating Qt application.",
@@ -119,6 +120,7 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
         diagnostics_service=diagnostics,
         module_registry=module_registry,
         data_root=data_root,
+        development_version_label=development_version_label,
     )
     if diagnostics is not None:
         diagnostics.checkpoint("MainWindow created")

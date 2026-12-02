@@ -98,6 +98,88 @@ uninterrupted run (exit 0; no failures, errors, skips, or native exits).
 All six changed Python files compiled and Git diff checks passed. Packaged
 visual acceptance and authenticated Twitch verification remain pending.
 
+The follow-up visual polish replaces the dock's duplicate heading and routine
+status notices with compact bordered editor sections, and shows the selected
+category with its artwork separately from the published category. It restores
+native tab stacking in Core Live without changing saved dock IDs or the
+default split layout. Narrow Twitch Chat docks place the message field above
+the Variable Picker and Send; wider docks keep the composer on one row.
+No Twitch service, authorization, draft reconciliation, or Automation behavior
+changed. Manual acceptance of this revision remains pending.
+
+The final focused gate passed 225 tests and 33 subtests. The first complete run
+of the final code passed 1,983 tests and 518 subtests, but the unchanged
+Soundboard legacy-relay test failed with Windows socket error `10053` after a
+local HTTP 404 (exit 1; no native crash). The individual test passed three of
+three attempts on both the edited checkout and the untouched `3ae13f9`
+baseline. No relay behavior or test expectations were changed.
+
+**2026-12-02 — Pass 4 gate investigation (relay).** The unchanged legacy-relay
+test double sent a modern-route 404 without reading the configuration PUT
+body. The Hub client only switches to a legacy route after receiving the
+HTTP 404; a socket abort instead leaves it waiting for the relay. A controlled
+loopback probe sent the headers, waited for the 404 and accepted socket close,
+then sent the body. The HTTP status read reproduced `WinError 10053` for both
+the PUT and POST on untouched `3ae13f9` and on the edited checkout before
+the fixture correction. This confirms a pre-existing, Windows-sensitive
+fixture race, not a new Pass 4 regression; the saved full-run log does not
+prove that exact socket ordering. Only the legacy test double was changed:
+it uses the existing bounded early-response drain for PUT and POST. The
+regression now requires the original 404 JSON and observes the started drain
+and subsequent socket close. The hosted relay and Hub client are unchanged.
+The ordinary baseline Soundboard module passed 32 tests/13 subtests; the
+corrected combined Soundboard, loopback, Stream Information, Chat, and Live
+workspace gate passed 132 tests/43 subtests.
+
+The uninterrupted retry stopped after 571 completed tests with Windows access
+violation `0xC0000005`. The fault-handler log places it during MainWindow
+setup for `test_live_chat_starts_local_reply_decision`, while constructing
+the Raid page's `QNetworkAccessManager`. The preceding and active tests
+passed together on both the edited checkout and the untouched baseline;
+the stack location does not establish the cause. These two runs did not
+clear the full regression gate. The historical native crash remains open.
+
+**2026-12-02 — Pass 4 gate investigation (native).** The original suite
+order was replayed through the failing test in separate processes, first on
+untouched `3ae13f9` and then on the edited checkout. The baseline reproduced
+`0xC0000005` after 486 tests and 123 subtests, in setup for
+`test_activity_filter_sync_retains_cards_that_remain_visible`, at the exact
+same Raid page `QNetworkAccessManager` construction as the edited full run.
+The preceding MainWindow, Raid page, and Raid network manager were reported
+destroyed; the event-listener count and active global Qt pool were zero.
+The sampled top-level widget count grew from 71 to 101 across the last six
+baseline setups, with one Python thread at each sample. This establishes
+pre-existing instability at the same construction site, not the mechanism
+behind the access violation or the significance of that widget count.
+Archived Account construction traces failed at its separate network manager
+and are consistent with a history of similar failures, not proof of a shared
+cause. No Qt/production code was changed in this investigation.
+
+The edited replay completed its targeted prefix (572 tests, 134 subtests,
+exit 0), including both the baseline's crash case and the original edited
+crash case. At the same two setup boundaries, both runs counted 95 then 101
+top-level widgets. The observed accumulation is not specific to the polish;
+the comparison does not measure crash frequency. No additional whole-suite
+run was used to chase the deferred crash. The full regression gate remains
+open, while the uncommitted snapshot is eligible for isolated manual
+acceptance. The diagnostic logs are retained under `.test-tmp`.
+
+**2026-12-02 — Final Pass 4 acceptance correction.** The user reported the
+other manual checks passed, with excess vertical space above and below the
+Chat composer as the remaining layout issue. The Chat history now gets the
+vertical stretch; the composer stays at its one- or two-row height and
+updates its size hint when it reflows. A MainWindow regression reproduced
+the original gap (203 pixels assigned to a 46-pixel composer) and now checks
+the bottom anchor, history growth, tab switching, and narrow/wide floating
+layouts without losing an unsent draft. The final isolated package uses the
+build-time Dashboard label `Version 0.4.0-alpha — Twitch Stream Information
+(Pass 4)`; release metadata remains `0.3.0-alpha`. The correction awaits
+manual confirmation before merge.
+The focused acceptance gate passed 316 tests and 53 subtests without a
+native exit. Changed Python files compiled and the Git diff check passed.
+No new full-suite run was used for this layout correction; the documented
+full regression gate remains open.
+
 **Twitch Pass 3 — Engagement UI and Activity Feed; offline accepted and merged into `develop`.**
 The Twitch workspace adds Polls, Predictions, and read-only Hype Train in
 the Engagement tab. The broadcaster's current or latest results come from
@@ -813,9 +895,10 @@ hidden Core Connections shell.
   Schema-v1 Quick Actions upgrade to schema v2 without changing stable
   action/routine IDs or order. Twitch's live
   widgets are reparented into docks rather than duplicated; its provider tab
-  remains for deeper Twitch management. Docks tile instead of tab-stacking, the
-  default layout prioritizes Chat, and compact separators preserve practical
-  resizing. Core navigation now orders Dashboard, Live, Automation, and enabled
+  remains for deeper Twitch management. The default layout tiles docks and
+  prioritizes Chat; Pass 4 later enabled optional native tab stacking.
+  Compact separators preserve practical resizing. Core navigation now orders
+  Dashboard, Live, Automation, and enabled
   module tabs above bottom-pinned Wiki and Settings. Final acceptance passed 46
   focused tests plus 2 subtests and 238 MainWindow tests plus 7 subtests; the
   normal Windows package built and passed isolated offscreen startup/shutdown.

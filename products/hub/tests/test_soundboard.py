@@ -7,9 +7,10 @@ import os
 import tempfile
 import unittest
 from http import HTTPStatus
-from http.server import ThreadingHTTPServer
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from time import time
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -34,10 +35,11 @@ from extensions.twitch.app.relay_server import (
     _WARNED_COMPATIBILITY_EVENTS,
 )
 from products.hub.ui.soundboard_page import SoundboardPageWidget
+from shared.streamhouse_runtime.loopback_http import LoopbackRequestHandler
 from shared.streamhouse_runtime.relay_config import resolve_environment_value
 
 
-class LegacyOnlyRelayHandler(RelayHandler):
+class LegacyOnlyRelayHandler(RelayHandler, LoopbackRequestHandler):
     """Test double matching the relay deployed before Streamhouse routes."""
 
     observed_headers: list[dict[str, str]] = []
@@ -51,12 +53,16 @@ class LegacyOnlyRelayHandler(RelayHandler):
     def do_PUT(self) -> None:  # noqa: N802
         if urlparse(self.path).path == "/api/streamhouse/config":
             self._send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
+            # The bounded body drain is the same for PUT and POST. Let
+            # the client receive the 404 before socketserver closes.
+            self.finish_early_post()
             return
         super().do_PUT()
 
     def do_POST(self) -> None:  # noqa: N802
         if urlparse(self.path).path == "/api/streamhouse/ack":
             self._send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
+            self.finish_early_post()
             return
         super().do_POST()
 
@@ -609,7 +615,7 @@ class SoundboardRelayClientTests(unittest.TestCase):
             [event["event_id"] for event in self.state.poll("123")],
         )
 
-    def test_client_falls_back_to_pre_rebrand_relay(self) -> None:
+    def _start_legacy_relay(self) -> None:
         self.http_server.shutdown()
         self.http_server.server_close()
         self.http_thread.join(timeout=2)
@@ -625,6 +631,61 @@ class SoundboardRelayClientTests(unittest.TestCase):
         )
         self.http_thread.start()
 
+    def test_legacy_write_404_survives_body_sent_after_response(self) -> None:
+        self._start_legacy_relay()
+        original_setup = BaseHTTPRequestHandler.setup
+        original_end_headers = BaseHTTPRequestHandler.end_headers
+        original_shutdown = self.http_server.shutdown_request
+        for method, path in (
+            ("PUT", "/api/streamhouse/config"),
+            ("POST", "/api/streamhouse/ack"),
+        ):
+            with self.subTest(method=method):
+                ready, replied, draining, closed = (Event() for _ in range(4))
+
+                def setup(handler):
+                    original_setup(handler)
+                    original_read = handler.rfile.read1
+
+                    def read1(size):
+                        draining.set()
+                        ready.set()
+                        return original_read(size)
+
+                    handler.rfile.read1 = read1
+
+                def end_headers(handler):
+                    original_end_headers(handler)
+                    replied.set()
+
+                def shutdown(request):
+                    original_shutdown(request)
+                    closed.set()
+                    ready.set()
+
+                with (
+                    patch.object(LegacyOnlyRelayHandler, "setup", setup),
+                    patch.object(LegacyOnlyRelayHandler, "end_headers", end_headers),
+                    patch.object(self.http_server, "shutdown_request", shutdown),
+                ):
+                    client = HTTPConnection("127.0.0.1", self.http_server.server_port, timeout=3)
+                    try:
+                        client.putrequest(method, path)
+                        client.putheader("Content-Length", "2")
+                        client.endheaders()
+                        self.assertTrue(ready.wait(3), "server neither began a drain nor closed")
+                        self.assertTrue(replied.is_set(), "404 must be written before the body")
+                        client.send(b"{}")
+                        with client.getresponse() as response:
+                            self.assertEqual(response.status, HTTPStatus.NOT_FOUND)
+                            self.assertEqual(json.loads(response.read()), {"error": "Not found."})
+                        self.assertTrue(draining.is_set(), "server closed without draining the body")
+                        self.assertTrue(closed.wait(3), "accepted socket remained open")
+                    finally:
+                        client.close()
+
+    def test_client_falls_back_to_pre_rebrand_relay(self) -> None:
+        self._start_legacy_relay()
         self.client.connect_relay(
             SoundboardRelayConfig(
                 f"http://127.0.0.1:{self.http_server.server_port}",

@@ -6,7 +6,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLineEdit, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLineEdit, QPushButton, QWidget
 
 from products.hub.automation.variable_registry import (
     CallbackVariableProvider,
@@ -17,6 +17,7 @@ from products.hub.automation.variable_registry import (
 )
 from products.hub.ui.twitch_chat_input import (
     TWITCH_SLASH_COMMANDS,
+    TwitchChatComposer,
     TwitchChatInputController,
     TwitchSlashActionWorker,
     TwitchUserSuggestion,
@@ -297,6 +298,37 @@ class TwitchChatVariableTests(unittest.TestCase):
         self.assertTrue(is_twitch_action_message("  /ME hello"))
         self.assertFalse(is_twitch_action_message("/ban viewer"))
         self.assertFalse(is_twitch_action_message("!command"))
+
+    def test_chat_composer_stacks_and_expands_without_resetting_editor_or_controls(self) -> None:
+        edit = QLineEdit("Chat draft")
+        picker = VariablePickerButton(self.registry, edit)
+        picker.setText("{x}")
+        send = QPushButton("Send")
+        submitted = Mock()
+        send.clicked.connect(submitted)
+        composer = TwitchChatComposer(edit, (picker, send))
+        try:
+            for width, stacked in ((520, False), (230, True), (520, False)):
+                composer.resize(width, 70)
+                composer.show()
+                QApplication.processEvents()
+                self.assertEqual(composer.width(), width)
+                self.assertEqual(edit.text(), "Chat draft")
+                self.assertIs(picker.target, edit)
+                self.assertEqual(picker.y(), send.y())
+                for widget in (edit, picker, send):
+                    self.assertTrue(widget.isVisible())
+                    self.assertTrue(composer.rect().contains(widget.geometry()))
+                if stacked:
+                    self.assertEqual(edit.width(), composer.width())
+                    self.assertLess(edit.geometry().bottom(), send.y())
+                else:
+                    self.assertEqual(edit.geometry().center().y(), send.geometry().center().y())
+                    self.assertLess(edit.geometry().right(), send.x())
+            QTest.mouseClick(send, Qt.MouseButton.LeftButton)
+            submitted.assert_called_once()
+        finally:
+            composer.close()
 
 
 class TwitchSlashRequestTests(unittest.TestCase):

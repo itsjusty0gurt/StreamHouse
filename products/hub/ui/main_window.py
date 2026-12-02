@@ -233,6 +233,7 @@ from products.hub.twitch.chat_helper import (
 )
 from products.hub.ui.structured_twitch_chat_view import TwitchChatView
 from products.hub.ui.twitch_chat_input import (
+    TwitchChatComposer,
     TwitchChatInputController,
     TwitchSlashActionWorker,
     install_chat_variable_picker,
@@ -443,6 +444,7 @@ class MainWindow(QMainWindow):
         diagnostics_service: DiagnosticsService | None = None,
         data_root: Path | None = None,
         auto_upgrade_permissions: bool = True,
+        development_version_label: str | None = None,
     ) -> None:
         super().__init__()
         self._hub_started_monotonic = monotonic()
@@ -943,7 +945,10 @@ class MainWindow(QMainWindow):
             obsolete_dashboard_widget.hide()
         while self.ui.dashboardLayout.count():
             self.ui.dashboardLayout.takeAt(0)
-        self.dashboard_page = DashboardPage(self.ui.dashboardPage)
+        self.dashboard_page = DashboardPage(
+            self.ui.dashboardPage,
+            development_version_label=development_version_label,
+        )
         self.dashboard_page.connections_requested.connect(self.show_connections)
         self.dashboard_page.create_support_requested.connect(
             self._create_support_bundle
@@ -959,12 +964,20 @@ class MainWindow(QMainWindow):
             old_chat_output,
             self.ui.twitchChatOutput,
         )
+        self.ui.twitchChatTabLayout.setStretchFactor(self.ui.twitchChatOutput, 1)
+        self.ui.twitchChatTabLayout.setSpacing(4)
         old_chat_output.deleteLater()
         self.twitch_chat_variable_picker = install_chat_variable_picker(
             self.variable_registry,
             self.ui.twitchSendEdit,
             self.ui.twitchSendLayout,
             self.ui.twitchChatTab,
+        )
+        chat_controls = (self.twitch_chat_variable_picker, self.ui.twitchSendButton)
+        for widget in (self.ui.twitchSendEdit, *chat_controls):
+            self.ui.twitchSendLayout.removeWidget(widget)
+        self.ui.twitchSendLayout.addWidget(
+            TwitchChatComposer(self.ui.twitchSendEdit, chat_controls, self.ui.twitchChatTab)
         )
         self.twitch_chat_input = TwitchChatInputController(
             self.ui.twitchSendEdit,

@@ -71,6 +71,10 @@ Install `requirements-build.txt`, then run:
 
 Product-specific `build_hub.ps1`, `build_ai.ps1`, `package_hub.ps1`, and
 `package_ai.ps1` scripts are available in the same tool directories.
+For a Hub development package, pass `-TargetVersion <target>` to
+`build_hub.ps1`; the Dashboard identifies it as Develop. Add
+`-Feature "<feature or task>"` for an acceptance build. The commands above
+produce release-version bundles, without a development identifier.
 
 Independent outputs:
 

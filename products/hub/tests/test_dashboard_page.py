@@ -37,6 +37,16 @@ class DashboardPageTests(unittest.TestCase):
         self.assertNotIn("Check for Updates", visible_text)
         self.assertIn(current_build_description(), {"Development build", "Packaged Windows build"})
 
+    def test_development_label_does_not_replace_release_version(self) -> None:
+        for identifier in ("Twitch Stream Information (Pass 4)", "Develop"):
+            with self.subTest(identifier=identifier):
+                label = f"Version 0.4.0-alpha — {identifier}"
+                page = DashboardPage(development_version_label=label)
+                self.assertEqual(page.version_label.text(), label)
+                self.assertEqual(page.version_label.objectName(), "dashboardVersion")
+                self.assertEqual(page.version, HUB_VERSION)
+                page.close()
+
     def test_twitch_summary_distinguishes_connected_partial_and_attention(self) -> None:
         connected = summarize_twitch_connection(
             TwitchAuthState.SIGNED_IN,

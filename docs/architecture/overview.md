@@ -1587,7 +1587,8 @@ Copy Diagnostic Summary, and Report a Bug flows. An abnormal-shutdown notice on
 Dashboard offers those actions without blocking startup.
 
 The Core-owned **Live** workspace embeds a `QMainWindow` dock host. Core owns
-dock registration, visibility, layout persistence/recovery, and reset. Enabled
+dock registration, visibility, layout persistence/recovery, and reset. Qt
+owns native nested splits and tab stacks, both saved by stable dock ID. Enabled
 modules contribute only their provider-owned content widgets. Twitch contributes
 Chat, Activity, Chatters, Stream Status, and an optional Stream Information
 dock without creating a second Twitch runtime. `twitch.stream-information`
@@ -2174,6 +2175,23 @@ Python Qt Quick or Qt QML APIs, so the Hub build excludes `PySide6.QtQuick` and
 `PySide6.QtQml`. This also keeps PyInstaller from collecting unused QML content;
 the Chromium-backed Twitch chat remains owned by Qt WebEngine.
 
+For a packaged Hub development build, supply the target explicitly:
+
+```powershell
+.\tools\build\build_hub.ps1 -TargetVersion '0.4.0-alpha'
+.\tools\build\build_hub.ps1 -TargetVersion '0.4.0-alpha' -Feature 'Twitch Stream Information (Pass 4)'
+```
+
+The packager adds a display-only `hub-development-build.json` resource for
+that bundle. Hub reads it before Qt starts and passes its text to the existing
+Dashboard version label: `Version <target> — Develop` by default, or the
+supplied feature/task name. No environment variable, Git checkout, or user
+settings are needed at launch. Official builds use the existing no-argument
+command and omit the resource; the release ZIP and installer reject a bundle
+that contains it. The Dashboard then displays `Version <HUB_VERSION>` without
+a suffix. `products/hub/version.py` stays authoritative for release identity,
+including diagnostics, Windows version fields, and distribution metadata.
+
 ### Tests
 
 Preferred full suite:
@@ -2407,7 +2425,7 @@ Keep public config free of local paths and routine internals.
   scaling would need shared storage and stronger operational controls.
 - UI layout is partly Designer-generated and partly dynamic, making structural
   changes span multiple files.
-- Hub's active development version is `0.3.0-alpha` and remains owned by
+- Hub's current release version is `0.3.0-alpha` and remains owned by
   `products/hub/version.py`; persisted store versions and the Streamhouse AI
   protocol version are independent of the product version.
 - Twitch ban state and historical moderation records are not currently cached,

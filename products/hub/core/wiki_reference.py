@@ -975,6 +975,7 @@ def _twitch_entries() -> tuple[WikiEntry, ...]:
                     "If Twitch changed an edited field first, compare the published values, then discard and re-enter the edits you still want.",
                     "Manage Broadcast permission is required to edit. Click a category suggestion to draft it; Enter does nothing. Use Add or × to edit tag cards.",
                     "The title counter warns above 140 characters. Mature-Rated Games is assigned by Twitch.",
+                    "To group Live docks as tabs, drag one title bar onto the center of another dock. Narrow Twitch Chat docks put the message field above its controls.",
                     "Saved links, schedules, rules, and server details still belong in Twitch → Channel Information.",
                 )),
             ),

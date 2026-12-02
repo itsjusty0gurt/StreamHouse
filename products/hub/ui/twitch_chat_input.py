@@ -5,7 +5,7 @@ from collections import deque
 from typing import Callable, Iterable
 
 from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, Signal
-from PySide6.QtWidgets import QBoxLayout, QLineEdit, QWidget
+from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QLineEdit, QSizePolicy, QWidget
 
 from products.hub.automation.variable_registry import (
     VariableAvailability,
@@ -66,6 +66,38 @@ def install_chat_variable_picker(
     picker.setAccessibleName("Choose a chat Variable")
     layout.insertWidget(1, picker)
     return picker
+
+
+class TwitchChatComposer(QWidget):
+    """Keep the same editor and controls when the Chat dock changes width."""
+
+    def __init__(self, edit: QLineEdit, controls: tuple[QWidget, ...], parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._row = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
+        self._row.setContentsMargins(0, 0, 0, 0)
+        self._row.setSpacing(4)
+        self._row.addWidget(edit)
+        self._controls = QHBoxLayout()
+        self._controls.setSpacing(4)
+        for control in controls:
+            self._controls.addWidget(control)
+        self._row.addLayout(self._controls)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Reserve room for a useful editor instead of letting the buttons
+        # squeeze it down to its minimum size in the horizontal layout.
+        inline_width = 144 + self._row.spacing() + self._controls.sizeHint().width()
+        direction = (
+            QBoxLayout.Direction.TopToBottom
+            if event.size().width() < inline_width
+            else QBoxLayout.Direction.LeftToRight
+        )
+        if self._row.direction() != direction:
+            self._row.setDirection(direction)
+            self._row.setStretch(0, int(direction == QBoxLayout.Direction.LeftToRight))
+            self.updateGeometry()
 
 
 _SLASH = re.compile(r"^\s*/([a-z]*)\Z", re.IGNORECASE | re.ASCII)

@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import json
 import re
+import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from products.hub.version import (
+    DEVELOPMENT_BUILD_RESOURCE,
     HUB_INSTALLER_BASENAME,
     HUB_VERSION,
     HUB_WINDOWS_VERSION,
+    read_bundled_development_label,
 )
 
 
@@ -88,6 +94,38 @@ class HubVersionTests(unittest.TestCase):
             contents = path.read_text(encoding="utf-8")
             for pattern in stale_patterns:
                 self.assertIsNone(pattern.search(contents), f"{path}: {pattern.pattern}")
+
+    def test_development_label_is_read_only_from_the_frozen_bundle(self) -> None:
+        label = "Version 0.4.0-alpha — Twitch Stream Information (Pass 4)"
+        with TemporaryDirectory() as directory:
+            resource = Path(directory) / DEVELOPMENT_BUILD_RESOURCE
+            with patch.object(sys, "frozen", True, create=True), patch.object(
+                sys, "_MEIPASS", directory, create=True
+            ):
+                self.assertIsNone(read_bundled_development_label())
+                resource.write_text(json.dumps(label), encoding="utf-8-sig")
+                self.assertEqual(read_bundled_development_label(), label)
+                resource.write_text("invalid JSON", encoding="utf-8")
+                self.assertIsNone(read_bundled_development_label())
+                resource.write_text(json.dumps(label + "\n"), encoding="utf-8")
+                self.assertIsNone(read_bundled_development_label())
+            resource.write_text(json.dumps(label), encoding="utf-8")
+            with patch.object(sys, "frozen", False, create=True), patch.object(
+                sys, "_MEIPASS", directory, create=True
+            ):
+                self.assertIsNone(read_bundled_development_label())
+
+    def test_build_and_release_scripts_share_the_development_marker(self) -> None:
+        for filename in (
+            "tools/build/build_hub.ps1",
+            "tools/release/package_hub.ps1",
+            "tools/packaging/StreamhouseHub.iss",
+        ):
+            with self.subTest(filename=filename):
+                script = (self.root / filename).read_text(encoding="utf-8")
+                self.assertIn(DEVELOPMENT_BUILD_RESOURCE, script)
+                if not filename.endswith("build_hub.ps1"):
+                    self.assertIn("Cannot release a development bundle", script)
 
 
 if __name__ == "__main__":

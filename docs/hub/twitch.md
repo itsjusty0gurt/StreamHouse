@@ -750,17 +750,22 @@ current tab list.
 ### Stream Information (Pass 4)
 
 Open **Live → Panels → Twitch Stream Information**. The dock is hidden by
-default and can be moved, floated, hidden, or reset through the existing
-Core Live controls. This panel edits the settings published on Twitch.
+default. Drag its title bar onto the center of another Live dock to tab-stack
+them, or to an edge to split them. Live saves and restores the arrangement;
+the existing controls can also float, hide, or reset the dock. This panel
+edits the settings published on Twitch.
 **Twitch → Channel Information** still holds locally saved links, schedules,
 rules, and server details.
 
 The Published card shows Twitch's last verified title, category and cover,
-language, tag count, and classifications separately from the draft. The
+language, tag count, and classifications separately from the five compact
+editor sections. Normal connected and clean-draft states stay quiet; loading,
+disconnect, errors, conflicts, and unsaved edits are still shown. The
 title editor counts characters up to the 140-character limit and never
 truncates an over-limit draft. Type into category search to get up to ten
 thumbnail suggestions in a floating list. Click a result to draft a change
-by ID. Typing or pressing Enter does not select a category or apply changes.
+by ID. The selected draft gets its own cover and name. Typing or pressing
+Enter does not select a category or apply changes.
 Escape and clicks outside the list dismiss it. Missing artwork uses a
 placeholder; the published cover uses Twitch's read-only
 [Get Games](https://dev.twitch.tv/docs/api/reference/games/#get-games) lookup.
@@ -790,10 +795,15 @@ uncertain result; Hub does not automatically retry the write.
 **Offline acceptance (pending):** in a fresh PowerShell session set
 `$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass4-" + [guid]::NewGuid())`,
 then open the isolated build from the same session. Stay signed out. Open
-the Live panel, check the disconnected message and disabled Apply, and try
-resize, move, hide, reopen, and Reset to Default Layout. Confirm the saved
-Channel Information page still opens separately. Signed-out testing cannot
-populate the published card or editor. Mocked tests cover the artwork
+the Live panel and check the disconnected message, compact sections, and
+disabled Apply. Drag Stream Information onto another dock to tab-stack,
+restart using the same disposable data directory and confirm restoration,
+then try Reset to Default Layout. Resize, tab, and float Twitch Chat. Its
+history should fill the height above the bottom-anchored composer. Narrow
+the dock until the message field sits above the Variable Picker and Send,
+then widen it to return to one row. Confirm the saved Channel Information
+page still opens separately.
+Signed-out testing cannot populate the published card or editor. Mocked tests cover the artwork
 fallback, populated drafts, dropdown placement, Enter/Escape and outside
 clicks, title limits, tag cards, stale responses, and write outcomes.
 Authenticating, live Helix search and artwork delivery, EventSub behavior,

@@ -713,10 +713,6 @@ def test_dock_moves_reflow_without_tab_stacking_or_overlap(tmp_path: Path) -> No
     )
     _show_workspace(workspace)
 
-    assert not (
-        workspace.host.dockOptions()
-        & workspace.host.DockOption.AllowTabbedDocks
-    )
     for dock_id, area in (
         ("twitch.chat", Qt.DockWidgetArea.TopDockWidgetArea),
         ("twitch.chat", Qt.DockWidgetArea.BottomDockWidgetArea),
@@ -731,6 +727,7 @@ def test_dock_moves_reflow_without_tab_stacking_or_overlap(tmp_path: Path) -> No
         workspace.host.addDockWidget(area, dock)
         _app().processEvents()
         assert workspace.host.dockWidgetArea(dock) == area
+        assert not workspace.host.tabifiedDockWidgets(dock)
         _assert_docked_panels_do_not_overlap(workspace)
     quick_panel = workspace.docks["core.quick-actions"].widget()
     assert isinstance(quick_panel, QuickActionsPanel)
@@ -1029,6 +1026,49 @@ def test_reset_restores_default_geometry_after_dock_changes(tmp_path: Path) -> N
     assert quick_actions.width() >= workspace.host.width() - 10
     assert not settings.contains(LiveWorkspace.STATE_KEY)
     assert not settings.contains(LiveWorkspace.DOCKS_KEY)
+
+
+def test_stream_information_tab_stack_round_trips_native_layout(tmp_path: Path) -> None:
+    _app()
+    settings = QSettings(str(tmp_path / "window.ini"), QSettings.Format.IniFormat)
+    stream_id = "twitch.stream-information"
+    contributions = [
+        *_live_contributions(),
+        ModuleDockContribution(
+            dock_id=stream_id,
+            owner_module_id="streamhouse.twitch",
+            title="Twitch Stream Information",
+            factory=lambda parent: QWidget(parent),
+            default_area="right",
+            visible_by_default=False,
+        ),
+    ]
+    workspace = LiveWorkspace(contributions, _quick_panel(tmp_path), settings)
+    _show_workspace(workspace)
+    options = workspace.host.dockOptions()
+    assert options & QMainWindow.DockOption.AllowTabbedDocks
+    assert options & QMainWindow.DockOption.AllowNestedDocks
+    assert not options & QMainWindow.DockOption.AnimatedDocks
+    chat = workspace.docks["twitch.chat"]
+    stream = workspace.docks[stream_id]
+    assert stream.isHidden()
+    stream.show()
+    workspace.host.tabifyDockWidget(chat, stream)
+    assert stream in workspace.host.tabifiedDockWidgets(chat)
+    assert workspace.save_layout()
+    workspace.close()
+
+    restored = LiveWorkspace(contributions, _quick_panel(tmp_path), settings)
+    assert restored.restore_layout()
+    _show_workspace(restored)
+    stream = restored.docks[stream_id]
+    chat = restored.docks["twitch.chat"]
+    assert stream in restored.host.tabifiedDockWidgets(chat)
+    assert not stream.isHidden()
+    restored.reset_to_default()
+    assert not restored.host.tabifiedDockWidgets(chat)
+    assert stream.isHidden()
+    restored.close()
 
 
 def test_missing_module_dock_does_not_break_or_overwrite_saved_layout(tmp_path: Path) -> None:

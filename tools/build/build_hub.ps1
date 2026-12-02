@@ -1,4 +1,21 @@
+param(
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?\z')]
+    [ValidateLength(1, 35)]
+    [string]$TargetVersion,
+    [ValidateLength(1, 100)]
+    [string]$Feature = "Develop"
+)
+
 $ErrorActionPreference = "Stop"
+
+$isDevelopment = $PSBoundParameters.ContainsKey("TargetVersion")
+$Feature = $Feature.Trim()
+if ($PSBoundParameters.ContainsKey("Feature") -and -not $isDevelopment) {
+    throw "Specify -TargetVersion when building with -Feature."
+}
+if ($isDevelopment -and (-not $Feature -or $Feature -match '[\p{C}\p{Zl}\p{Zp}]')) {
+    throw "Use a nonempty, single-line feature or task identifier."
+}
 
 $projectRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $python = Join-Path $projectRoot ".venv\Scripts\python.exe"
@@ -28,6 +45,16 @@ try {
         -OutputPath $finalBundle `
         -ProductName "Streamhouse Hub"
 
+    $developmentData = @()
+    if ($isDevelopment) {
+        New-Item -ItemType Directory -Path $stagingRoot | Out-Null
+        $marker = Join-Path $stagingRoot "hub-development-build.json"
+        # Display text only; the executable and installer retain HUB_VERSION.
+        $label = "Version $TargetVersion $([char]0x2014) $Feature"
+        ConvertTo-Json -InputObject $label -Compress | Set-Content -LiteralPath $marker -Encoding UTF8
+        $developmentData = @("--add-data", "$marker;.")
+    }
+
     # Hub uses Qt Widgets and Qt WebEngine, not the Python Qt Quick/QML APIs.
     # Excluding them prevents PyInstaller from scanning incomplete, unused
     # QML plugin metadata shipped in the PySide6 wheel.
@@ -46,6 +73,7 @@ try {
         --add-binary ".venv\Lib\site-packages\PySide6\plugins\platforms\qoffscreen.dll;PySide6\plugins\platforms" `
         --add-data "shared\assets\streamhouse-icons\streamhouse-hub.png;assets\streamhouse-icons" `
         --add-data "extensions\twitch\app;extensions\twitch\app" `
+        @developmentData `
         "products\hub\hub_main.py"
     if ($LASTEXITCODE -ne 0) {
         throw "Streamhouse Hub PyInstaller failed with exit code $LASTEXITCODE."

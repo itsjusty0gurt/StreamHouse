@@ -3,7 +3,7 @@ from collections import OrderedDict
 from html import escape
 
 from PySide6.QtCore import QByteArray, QBuffer, QEvent, QIODevice, QObject, QPoint, QRect, QSize, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QIcon, QImageReader, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QListWidget, QListWidgetItem, QSizePolicy,
@@ -57,9 +57,9 @@ class CategoryArtwork(QObject):
         self._urls = set()
         self._closed = False
         self.fallback = QPixmap(40, 56)
-        self.fallback.fill(parent.palette().color(QPalette.ColorRole.AlternateBase))
+        self.fallback.fill(QColor("#303034"))
         painter = QPainter(self.fallback)
-        painter.setPen(parent.palette().color(QPalette.ColorRole.Text))
+        painter.setPen(QColor("#adadb8"))
         painter.drawText(self.fallback.rect(), Qt.AlignmentFlag.AlignCenter, "—")
         painter.end()
 
@@ -271,6 +271,17 @@ class CategoryAutocomplete(QObject):
         return False
 
 
+class CategoryCover(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(34, 47)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def set_art(self, pixmap):
+        self.setPixmap(pixmap.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                                    Qt.TransformationMode.SmoothTransformation))
+
+
 class PublishedInformationCard(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -291,9 +302,7 @@ class PublishedInformationCard(QFrame):
         layout.addWidget(self.title)
         category = QHBoxLayout()
         category.setSpacing(6)
-        self.cover = QLabel()
-        self.cover.setFixedSize(34, 47)
-        self.cover.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cover = CategoryCover()
         category.addWidget(self.cover)
         self.category = plain_label()
         category.addWidget(self.category, 1)
@@ -304,8 +313,7 @@ class PublishedInformationCard(QFrame):
         layout.addWidget(self.classification)
 
     def set_art(self, pixmap):
-        self.cover.setPixmap(pixmap.scaled(self.cover.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                          Qt.TransformationMode.SmoothTransformation))
+        self.cover.set_art(pixmap)
 
     def show_values(self, data, fresh, language, classifications):
         self.setVisible(data is not None)
