@@ -1,13 +1,25 @@
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QSettings, Qt
+import pytest
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEvent,
+    QMimeData,
+    QPoint,
+    QPointF,
+    QRect,
+    QSettings,
+    Qt,
+)
 from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QStyle, QWidget
+from shiboken6 import getCppPointer, isValid
 
 from products.hub.automation.quick_actions import QuickActionStore
 from products.hub.modules.contributions import ModuleDockContribution
@@ -20,6 +32,35 @@ from products.hub.ui.live_workspace import (
 
 def _app() -> QApplication:
     return QApplication.instance() or QApplication([])
+
+
+@contextmanager
+def _workspace_widget_scope():
+    app = _app()
+    existing = {getCppPointer(widget)[0] for widget in app.topLevelWidgets()}
+    try:
+        yield
+    finally:
+        # Layout tests intentionally create standalone widgets and floating
+        # docks. Only dispose roots created by this test, not their Qt-owned
+        # children or widgets inherited from an earlier test module.
+        roots = [
+            widget for widget in app.topLevelWidgets()
+            if isinstance(widget, (LiveWorkspace, QuickActionsPanel, QuickActionDialog))
+            and widget.parent() is None and getCppPointer(widget)[0] not in existing
+        ]
+        for widget in roots:
+            if isValid(widget):
+                widget.close()
+                widget.deleteLater()
+                QCoreApplication.sendPostedEvents(widget, QEvent.Type.DeferredDelete)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
+def _dispose_workspace_widgets():
+    with _workspace_widget_scope():
+        yield
 
 
 def _quick_panel(tmp_path: Path) -> QuickActionsPanel:
@@ -103,6 +144,27 @@ def _assert_docked_panels_do_not_overlap(workspace: LiveWorkspace) -> None:
             assert overlap.width() <= 0 or overlap.height() <= 0, (
                 f"{first.objectName()} overlaps {second.objectName()}: {overlap}"
             )
+
+
+def test_workspace_widget_scope_disposes_only_new_standalone_roots(tmp_path: Path) -> None:
+    existing = _quick_panel(tmp_path)
+    with _workspace_widget_scope():
+        standalone = _quick_panel(tmp_path)
+        workspace = LiveWorkspace(
+            [_chat_contribution()],
+            _quick_panel(tmp_path),
+            QSettings(str(tmp_path / "window.ini"), QSettings.Format.IniFormat),
+        )
+        workspace.show()
+        workspace.docks["twitch.chat"].setFloating(True)
+        dock = workspace.docks["twitch.chat"]
+        dialog = QuickActionDialog([])
+        assert isValid(dock)
+    assert isValid(existing)
+    assert not isValid(standalone)
+    assert not isValid(workspace)
+    assert not isValid(dock)
+    assert not isValid(dialog)
 
 
 def test_quick_action_store_round_trip_and_panel_runs_canonical_routine(tmp_path: Path) -> None:

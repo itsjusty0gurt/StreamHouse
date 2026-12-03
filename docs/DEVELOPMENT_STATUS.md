@@ -64,6 +64,59 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
+**2026-12-03 — Native regression gate stabilization (separate from Twitch
+credential retention).** The historical Windows access violations happened
+in both MainWindow deferred deletion and Qt network-manager construction.
+Untouched builds reproduced both sites, but the available Python stacks do
+not identify a common native cause. The earlier OBS application-type abort
+and the fault-handler state leak are distinct issues.
+
+A matched 12-test MainWindow replay on `816e240` showed four combo-box
+popup containers and one hidden AI workspace surviving each native window
+destruction. The AI workspace was a parentless application widget; parenting
+it to MainWindow while keeping it hidden fixes this product ownership
+defect. The replay also showed detached Qt menu bars surviving the
+fixture's window-specific deletion and `processEvents()`. A minimal
+generated-UI probe showed that a deferred-delete drain then removed the menu
+bar. The MainWindow fixture now drains those pending deletions before
+releasing test data and patches. Neither correction changes Twitch or OBS
+behavior.
+
+The preceding Live Workspace test module independently left 25 top-level
+widgets (including popups) at the first MainWindow setup. It now closes
+and destroys only newly created standalone test workspaces, panels, and
+dialogs, leaving pre-existing widgets alone. That comparison reached the
+same MainWindow setup with zero top-level widgets. The fixed 12-test
+MainWindow sequence also finished each fixture with zero top-level widgets.
+The two MainWindow regressions failed before their fixes and passed
+afterward. The focused ownership/Account run passed 18 tests and four
+subtests; the matched MainWindow replay passed 12 tests and four subtests;
+the Live Workspace to MainWindow sequence passed 31 tests. These establish
+specific product and fixture lifetime defects, not that any one defect
+caused the historical access violations.
+
+The full suite on the stabilization worktree passed uninterrupted:
+**1,993 tests and 529 subtests**, exit 0, with no failures, errors, skips,
+or native exits. The run used the standard test wrapper with offscreen Qt
+and fault handling enabled on Windows 11 build 26300, Python 3.13.14,
+and Qt/PySide6 6.11.1. It passed the previously implicated teardown and
+network-manager setup cases in their normal order. Python compilation
+and `git diff --check` also passed. The full log is retained in
+`.test-tmp/native-regression-uninterrupted.log`.
+
+**2026-12-03 — Stabilization acceptance.** Bounded review found no blocker
+in the three demonstrated corrections: ownership of the hidden AI
+workspace, MainWindow fixture deferred deletion, and disposal of standalone
+Live Workspace test widgets. Those defects are resolved. The repeat
+uninterrupted gate passed **1,993 tests and 529 subtests**, exit 0, with no
+failures, errors, skips, or native exits and no partitioning. The repeat
+log is retained in `.test-tmp/native-regression-acceptance.log`. These two
+clean runs confirm the gate passed on this stabilization change; they do
+not establish the historical `0xC0000005` root cause, prove permanent
+resolution, or clear the separate credential-retention branch's gate. If
+the native fault recurs, capture a process-scoped native stack at the fault
+instead of repeatedly retrying the suite.
+
 **Twitch Pass 4 — Stream Information; signed-out acceptance passed and merged into `develop`.** Core Live
 hosts the optional Twitch Stream Information dock through the existing module
 registry. Twitch owns the form and shares the existing channel API operations

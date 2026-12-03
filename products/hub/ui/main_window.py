@@ -1969,7 +1969,10 @@ class MainWindow(QMainWindow):
         )
 
     def _build_ai_page(self) -> None:
-        self.ai_page = QWidget()
+        # This workspace is intentionally absent from navigation, but its
+        # controls still belong to this window and must die with its Qt tree.
+        self.ai_page = QWidget(self)
+        self.ai_page.hide()
         ai_page_layout = QVBoxLayout(self.ai_page)
         self.ai_tabs = QTabWidget()
         ai_page_layout.addWidget(self.ai_tabs)

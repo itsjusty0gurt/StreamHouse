@@ -29,11 +29,13 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QBoxLayout,
+    QComboBox,
     QDialog,
     QHeaderView,
     QInputDialog,
     QLabel,
     QMenu,
+    QMenuBar,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -361,7 +363,10 @@ class MainWindowTests(unittest.TestCase):
             # Deliver this window's deletion before its disposable data goes away.
             window.deleteLater()
             QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
-        self.application.processEvents()
+            self.application.processEvents()
+            # Replaced Qt widgets can be detached before deleteLater().
+            # processEvents() alone does not dispatch their deferred deletes.
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def test_fixture_destroys_closed_window_and_children_before_storage_cleanup(self) -> None:
         window = self.window
@@ -378,6 +383,35 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(isValid(account))
         self.assertFalse(isValid(timer))
         self.assertTrue(Path(self.twitch_command_directory.name).is_dir())
+
+    def test_window_destroys_hidden_ai_workspace_and_combo_popup(self) -> None:
+        window = self.window
+        workspace = window.ai_page
+        combo = workspace.findChild(QComboBox)
+        self.assertIsNotNone(combo)
+        popup = combo.view().window()
+        self.assertIsNot(popup, workspace)
+
+        window.show()
+        self.assertTrue(workspace.isHidden())
+        self.assertEqual(window.ui.mainStack.indexOf(workspace), -1)
+        self._dispose_window(window)
+
+        self.assertFalse(isValid(workspace))
+        self.assertFalse(isValid(combo))
+        self.assertFalse(isValid(popup))
+
+    def test_fixture_drains_deferred_deletes_outside_the_window_tree(self) -> None:
+        window = self.window
+        old_menu = window.menuBar()
+        window.setMenuBar(QMenuBar(window))
+        # Qt detaches the replaced menu before scheduling its deletion.
+        self.assertIsNone(old_menu.parent())
+        self.assertTrue(isValid(old_menu))
+
+        self._dispose_window(window)
+
+        self.assertFalse(isValid(old_menu))
 
     def _routine_group_item(self, group_id: str):
         tree = self.window.automation_page.routine_tree
