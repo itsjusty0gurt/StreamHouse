@@ -577,9 +577,7 @@ class TwitchModule:
             }
         ):
             return False
-        channel = self.service.channel
-        self.service.disconnect()
-        return self.service.connect(channel)
+        return self.service.reconcile_chat_identity()
 
     def observe_stream(self, stream: dict[str, object] | None) -> None:
         snapshot = dict(self._channel_snapshot)

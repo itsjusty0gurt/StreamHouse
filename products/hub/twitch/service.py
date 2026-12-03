@@ -107,7 +107,11 @@ class TwitchService:
         # a later welcome callback can otherwise mix broadcaster and bot
         # subscriptions on the same WebSocket session.
         self._live_chat_token = None
+        self._live_chat_uses_bot = False
         self._activity_token = None
+        self._socket_epochs = {"chat": 0, "activity": 0}
+        self._chat_subscription_session = ""
+        self._activity_subscription_session = ""
         self._automation_subscription_session = ""
         self._automation_subscription_cancel = Event()
         self.broadcaster_user_id = ""
@@ -194,21 +198,6 @@ class TwitchService:
             self.broadcaster_display_name = str(
                 broadcaster.get("display_name", broadcaster.get("login", channel))
             ).strip()
-            bot_token = (
-                self.bot_auth.token
-                if self.bot_auth is not None
-                else None
-            )
-            if (
-                bot_token is not None
-                and bot_token.user_id
-                and bot_token.user_id == token.user_id
-            ):
-                raise ValueError(
-                    "Your channel and bot account are signed into the same "
-                    "Twitch account. Sign the channel account in as the "
-                    "streamer and keep the separate bot account in the bot slot."
-                )
             self.local_listener.start()
         except (HTTPError, URLError, OSError, ValueError, KeyError) as error:
             self.channel = ""
@@ -229,57 +218,108 @@ class TwitchService:
 
         self._start_cheermote_asset_load(token)
 
-        self.live_socket = TwitchEventSubSocket(
-            on_welcome=self._receive_live_welcome,
-            on_message=self._receive_chat_message,
-            on_notification=self._receive_notification,
-            on_diagnostic=self._receive_diagnostic,
-            on_revocation=self._receive_revocation,
-            on_error=self._receive_live_error,
-            on_bus_event=self._dispatch_bus_event,
-            on_reconnecting=self._receive_live_reconnecting,
-            on_reconnected=self._receive_live_reconnected,
-        )
-        self._live_chat_token = self._chat_token()
+        # Keep activity independently owned even before a bot is configured:
+        # replacing the chat reader must not replace broadcaster subscriptions.
         self._activity_token = token
-        self._set_transport_health(chat_accounts=self._selected_chat_accounts())
-        self.live_socket.open()
-        chat_token = self._live_chat_token
-        if (
-            chat_token is not None
-            and token.user_id
-            and chat_token.user_id
-            and token.user_id != chat_token.user_id
-        ):
-            # Twitch binds WebSocket subscriptions to the authorizing user.
-            # A separate bot therefore needs its own chat socket, while channel
-            # activity remains on a broadcaster-authorized socket.
-            self.activity_socket = TwitchEventSubSocket(
-                on_welcome=self._receive_activity_welcome,
-                on_message=self._receive_chat_message,
-                on_notification=self._receive_notification,
-                on_diagnostic=self._receive_diagnostic,
-                on_revocation=self._receive_revocation,
-                on_error=self._receive_activity_error,
-                on_bus_event=self._dispatch_bus_event,
-                on_reconnecting=self._receive_activity_reconnecting,
-                on_reconnected=self._receive_activity_reconnected,
-            )
-            self.activity_socket.open()
+        self.activity_socket = self._new_eventsub_socket("activity")
+        self.activity_socket.open()
+        self.reconcile_chat_identity()
         Logger.info(
             f'Opening live EventSub connection for "{channel}".',
             source="TWITCH",
         )
         return True
 
+    def _new_eventsub_socket(self, role: str) -> TwitchEventSubSocket:
+        epoch = self._socket_epochs[role]
+        activity = role == "activity"
+
+        def current(callback):
+            def deliver(*args):
+                if self._socket_epochs[role] == epoch and self._socket_token(role) is not None:
+                    callback(*args)
+            return deliver
+
+        return TwitchEventSubSocket(
+            on_welcome=current(
+                self._receive_activity_welcome if activity else self._receive_live_welcome
+            ),
+            on_message=current(self._receive_chat_message),
+            on_notification=current(self._receive_notification),
+            on_diagnostic=current(self._receive_diagnostic),
+            on_revocation=current(
+                self._receive_activity_revocation if activity else self._receive_chat_revocation
+            ),
+            on_error=current(self._receive_activity_error if activity else self._receive_live_error),
+            on_bus_event=current(self._dispatch_bus_event),
+            on_reconnecting=current(
+                self._receive_activity_reconnecting if activity else self._receive_live_reconnecting
+            ),
+            on_reconnected=current(
+                self._receive_activity_reconnected if activity else self._receive_live_reconnected
+            ),
+        )
+
+    def _retire_eventsub_socket(self, role: str) -> None:
+        # Invalidate callbacks before close can emit signals or schedule deletion.
+        self._socket_epochs[role] += 1
+        if role == "chat":
+            socket, self.live_socket = self.live_socket, None
+            self._live_chat_token = None
+            self._live_chat_uses_bot = False
+            self._chat_subscription_session = ""
+        else:
+            socket, self.activity_socket = self.activity_socket, None
+            self._activity_token = None
+            self._activity_subscription_session = ""
+        if socket is not None:
+            socket.close()
+            socket.deleteLater()
+
+    def reconcile_chat_identity(self) -> bool:
+        """Switch only the EventSub chat reader, leaving activity and HTTP intact."""
+        broadcaster = self.auth.token if self.auth is not None else None
+        if broadcaster is None or not self.channel or self.activity_socket is None:
+            return False
+        bot = self.bot_auth.token if self.bot_auth is not None else None
+        if bot is not None and bot.user_id and bot.user_id == broadcaster.user_id:
+            self._report_error(
+                "Your channel and bot account are signed into the same Twitch account. "
+                "Chat is using the broadcaster account; sign in with a different bot account.",
+                change_state=False,
+            )
+        uses_bot, token = self._selected_chat_identity()
+        old = self._live_chat_token
+        if (
+            self.live_socket is not None and old is not None and token is not None
+            and old.user_id == token.user_id and uses_bot == self._live_chat_uses_bot
+            and self.transport_health.chat is not TwitchConnectionState.ERROR
+        ):
+            # A healthy same-account reauthorization does not create a second
+            # subscription. The next fresh welcome uses that slot's latest token.
+            self._set_transport_health(chat_accounts=self._selected_chat_accounts())
+            return False
+
+        replacing = self.live_socket is not None
+        self._retire_eventsub_socket("chat")
+        self._live_chat_uses_bot, self._live_chat_token = uses_bot, token
+        self._set_transport_health(
+            chat=(
+                TwitchConnectionState.RECONNECTING if replacing else TwitchConnectionState.CONNECTING
+            ),
+            chat_accounts=self._selected_chat_accounts(),
+        )
+        self.live_socket = self._new_eventsub_socket("chat")
+        self.live_socket.open()
+        return True
+
     def _receive_live_welcome(self, session_id: str) -> None:
-        reconnecting = self.state is TwitchConnectionState.RECONNECTING
-        broadcaster_token = self._current_token_for(self._activity_token)
-        chat_token = self._current_token_for(self._live_chat_token)
-        self._activity_token = broadcaster_token
-        self._live_chat_token = chat_token
+        if session_id == self._chat_subscription_session:
+            return
+        reconnecting = self.transport_health.chat is TwitchConnectionState.RECONNECTING
+        chat_token = self._socket_token("chat")
         if chat_token is None or not chat_token.user_id:
-            self._report_error("The Twitch sign-in is missing its user identity.")
+            self._receive_live_error("The Twitch sign-in is missing its user identity.")
             return
         try:
             self.helix.create_chat_subscriptions(
@@ -288,29 +328,13 @@ class TwitchService:
                 chat_token.user_id,
                 chat_token,
             )
-            if broadcaster_token is not None and self.activity_socket is None:
-                warnings = self.helix.create_activity_subscriptions(
-                    session_id,
-                    self.broadcaster_user_id,
-                    broadcaster_token.user_id,
-                    broadcaster_token,
-                )
-                self._log_activity_warnings(warnings)
-                self._start_automation_activity_subscriptions(session_id, broadcaster_token)
         except (HTTPError, URLError, OSError, ValueError) as error:
-            self._report_error(f"Could not subscribe to Twitch chat: {error}")
-            if self.live_socket is not None:
-                self.live_socket.close()
+            self._receive_live_error(f"Could not subscribe to Twitch chat: {error}")
+            self._retire_eventsub_socket("chat")
             return
+        self._chat_subscription_session = session_id
         self._set_state(TwitchConnectionState.CONNECTED)
-        self._set_transport_health(
-            chat=TwitchConnectionState.CONNECTED,
-            eventsub=(
-                self._transport_health.eventsub
-                if self.activity_socket is not None
-                else TwitchConnectionState.CONNECTED
-            ),
-        )
+        self._set_transport_health(chat=TwitchConnectionState.CONNECTED)
         if reconnecting:
             Logger.debug(
                 f'Reconnected to live Twitch chat for "{self.channel}".',
@@ -323,8 +347,9 @@ class TwitchService:
             )
 
     def _receive_activity_welcome(self, session_id: str) -> None:
-        token = self._current_token_for(self._activity_token)
-        self._activity_token = token
+        if session_id == self._activity_subscription_session:
+            return
+        token = self._socket_token("activity")
         if token is None or not token.user_id:
             Logger.warning(
                 "Channel activity EventSub is missing broadcaster identity.",
@@ -345,8 +370,14 @@ class TwitchService:
             )
             return
         self._log_activity_warnings(warnings)
+        self._activity_subscription_session = session_id
         self._start_automation_activity_subscriptions(session_id, token)
         self._set_transport_health(eventsub=TwitchConnectionState.CONNECTED)
+        if (
+            self.state is TwitchConnectionState.CONNECTING
+            and self.transport_health.chat is TwitchConnectionState.ERROR
+        ):
+            self._set_state(TwitchConnectionState.CONNECTED)
 
     def _start_automation_activity_subscriptions(self, session_id: str, token: TwitchToken) -> None:
         if session_id == self._automation_subscription_session:
@@ -395,20 +426,21 @@ class TwitchService:
                 source="TWITCH",
             )
 
-    def _current_token_for(
-        self,
-        selected_token: TwitchToken | None,
-    ) -> TwitchToken | None:
-        """Refresh a socket's pinned identity without retaining an expired token."""
+    def _socket_token(self, role: str) -> TwitchToken | None:
+        """Use only the current token from the socket's pinned identity slot."""
+        activity = role == "activity"
+        selected = self._activity_token if activity else self._live_chat_token
+        auth = self.bot_auth if not activity and self._live_chat_uses_bot else self.auth
+        current = auth.token if auth is not None else None
+        if selected is not None and current is not None and current.user_id == selected.user_id:
+            return current
+        return None
 
-        if selected_token is None:
-            return None
-        selected_user_id = str(selected_token.user_id)
-        for auth in (self.auth, self.bot_auth):
-            current = auth.token if auth is not None else None
-            if current is not None and str(current.user_id) == selected_user_id:
-                return current
-        return selected_token
+    def _receive_activity_revocation(self, status: str) -> None:
+        self._receive_activity_error(f"EventSub subscription revoked: {status}.")
+
+    def _receive_chat_revocation(self, status: str) -> None:
+        self._receive_live_error(f"EventSub chat subscription revoked: {status}.")
 
     def _receive_activity_error(self, message: str) -> None:
         self._set_transport_health(eventsub=TwitchConnectionState.ERROR)
@@ -418,23 +450,15 @@ class TwitchService:
         )
 
     def _receive_live_reconnecting(self, native_transfer: bool) -> None:
-        if not native_transfer and self.activity_socket is None:
-            self._automation_subscription_cancel.set()
-        self._set_transport_health(
-            chat=TwitchConnectionState.RECONNECTING,
-            eventsub=(
-                self._transport_health.eventsub
-                if self.activity_socket is not None
-                else TwitchConnectionState.RECONNECTING
-            ),
-        )
+        already_reconnecting = self.transport_health.chat is TwitchConnectionState.RECONNECTING
+        self._set_transport_health(chat=TwitchConnectionState.RECONNECTING)
         if native_transfer:
             Logger.debug(
                 "Twitch EventSub is transferring to a replacement session.",
                 source="TWITCH",
             )
             return
-        if self.state is TwitchConnectionState.RECONNECTING:
+        if already_reconnecting:
             Logger.debug(
                 "Twitch chat reconnect attempt is still pending.",
                 source="TWITCH",
@@ -444,33 +468,19 @@ class TwitchService:
             "Twitch chat connection was interrupted; reconnecting automatically.",
             source="TWITCH",
         )
-        if self.state not in {
-            TwitchConnectionState.DISCONNECTED,
-            TwitchConnectionState.ERROR,
-        }:
-            self._set_state(TwitchConnectionState.RECONNECTING)
-
     def _receive_live_reconnected(self, native_transfer: bool) -> None:
-        self._set_transport_health(
-            chat=TwitchConnectionState.CONNECTED,
-            eventsub=(
-                self._transport_health.eventsub
-                if self.activity_socket is not None
-                else TwitchConnectionState.CONNECTED
-            ),
-        )
+        self._set_transport_health(chat=TwitchConnectionState.CONNECTED)
         if native_transfer:
             Logger.debug(
                 "Twitch EventSub session transfer completed.",
                 source="TWITCH",
             )
             return
-        if self.state is TwitchConnectionState.RECONNECTING:
-            self._set_state(TwitchConnectionState.CONNECTED)
 
     def _receive_activity_reconnecting(self, native_transfer: bool) -> None:
         if not native_transfer:
             self._automation_subscription_cancel.set()
+            self._activity_subscription_session = ""
         self._set_transport_health(eventsub=TwitchConnectionState.RECONNECTING)
         reason = "session transfer" if native_transfer else "connection interruption"
         Logger.debug(
@@ -479,6 +489,8 @@ class TwitchService:
         )
 
     def _receive_activity_reconnected(self, native_transfer: bool) -> None:
+        if not native_transfer and not self._activity_subscription_session:
+            return  # A failed fresh registration must not report a healthy session.
         self._set_transport_health(eventsub=TwitchConnectionState.CONNECTED)
         reason = "session transfer" if native_transfer else "reconnect"
         Logger.debug(
@@ -487,15 +499,13 @@ class TwitchService:
         )
 
     def _receive_live_error(self, message: str) -> None:
-        self._set_transport_health(
-            chat=TwitchConnectionState.ERROR,
-            eventsub=(
-                self._transport_health.eventsub
-                if self.activity_socket is not None
-                else TwitchConnectionState.ERROR
-            ),
-        )
-        self._report_error(message, transport_error=False)
+        self._set_transport_health(chat=TwitchConnectionState.ERROR)
+        if (
+            self.state is TwitchConnectionState.CONNECTING
+            and self.transport_health.eventsub is TwitchConnectionState.CONNECTED
+        ):
+            self._set_state(TwitchConnectionState.CONNECTED)
+        self._report_error(message, change_state=False)
 
     def send_message(self, text: str, *, as_bot: bool = True) -> bool:
         clean_text = text.strip()
@@ -687,10 +697,18 @@ class TwitchService:
             report_error(str(error))
             return False, ""
 
-    def _chat_token(self):
-        if self.bot_auth is not None and self.bot_auth.token is not None:
-            return self.bot_auth.token
-        return self.auth.token if self.auth is not None else None
+    def _selected_chat_identity(self) -> tuple[bool, TwitchToken | None]:
+        broadcaster = self.auth.token if self.auth is not None else None
+        bot = self.bot_auth.token if self.bot_auth is not None else None
+        if (
+            bot is not None and bot.user_id
+            and (broadcaster is None or bot.user_id != broadcaster.user_id)
+        ):
+            return True, bot
+        return False, broadcaster
+
+    def _chat_token(self) -> TwitchToken | None:
+        return self._selected_chat_identity()[1]
 
     def badge_url(self, set_id: str, badge_id: str) -> str:
         return self.badge_urls.get((set_id, badge_id), "")
@@ -1312,16 +1330,8 @@ class TwitchService:
         previous_channel = self.channel
         self._automation_subscription_cancel.set()
         self._automation_subscription_session = ""
-        if self.live_socket is not None:
-            self.live_socket.close()
-            self.live_socket.deleteLater()
-            self.live_socket = None
-        if self.activity_socket is not None:
-            self.activity_socket.close()
-            self.activity_socket.deleteLater()
-            self.activity_socket = None
-        self._live_chat_token = None
-        self._activity_token = None
+        self._retire_eventsub_socket("chat")
+        self._retire_eventsub_socket("activity")
         self.local_listener.stop()
         self.channel = ""
         self.broadcaster_user_id = ""

@@ -6,9 +6,10 @@ from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 
 from products.hub.core.events import Events
+from products.hub.modules.bundled.twitch.module import TwitchModule
 from shared.streamhouse_runtime.logger import Logger
 from products.hub.twitch.auth import TwitchAuthService, TwitchAuthState, TwitchToken
-from products.hub.twitch.models import TwitchEventTransport, TwitchMessage
+from products.hub.twitch.models import TwitchEvent, TwitchEventTransport, TwitchMessage
 from datetime import datetime, timezone
 from products.hub.twitch.service import (
     TwitchConnectionState,
@@ -187,7 +188,7 @@ class TwitchServiceTests(unittest.TestCase):
             ],
         )
 
-    @patch("products.hub.twitch.service.TwitchEventSubSocket")
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
     def test_authenticated_connect_uses_live_eventsub(self, socket_type: Mock) -> None:
         token = TwitchToken(
             access_token="access",
@@ -208,15 +209,19 @@ class TwitchServiceTests(unittest.TestCase):
         try:
             self.assertTrue(service.connect("Streamer"))
             self.assertIs(service.state, TwitchConnectionState.CONNECTING)
-            socket_type.return_value.open.assert_called_once_with()
+            self.assertEqual(socket_type.call_count, 2)
+            self.assertIsNot(service.live_socket, service.activity_socket)
+            service.live_socket.open.assert_called_once_with()
+            service.activity_socket.open.assert_called_once_with()
 
-            service._receive_live_welcome("session-1")
+            service.live_socket.on_welcome("session-1")
+            service.activity_socket.on_welcome("activity-session-1")
 
             helix.create_chat_subscriptions.assert_called_once_with(
                 "session-1", "channel-1", "bot-1", token
             )
             helix.create_activity_subscriptions.assert_called_once_with(
-                "session-1", "channel-1", "bot-1", token
+                "activity-session-1", "channel-1", "bot-1", token
             )
             self.assertIs(service.state, TwitchConnectionState.CONNECTED)
             self.assertEqual(
@@ -487,7 +492,7 @@ class TwitchServiceTests(unittest.TestCase):
         self.assertCountEqual(successful_messages, ["first", "second"])
         self.assertEqual(helix.send_chat_message.call_count, 4)
 
-    @patch("products.hub.twitch.service.TwitchEventSubSocket")
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
     def test_welcome_keeps_identity_selected_when_socket_opened(
         self, socket_type: Mock
     ) -> None:
@@ -520,15 +525,16 @@ class TwitchServiceTests(unittest.TestCase):
         try:
             self.assertTrue(service.connect("streamer"))
             bot_auth.token = bot  # Bot restore finishes before Twitch welcomes.
-            service._receive_live_welcome("session-1")
+            service.live_socket.on_welcome("session-1")
+            service.activity_socket.on_welcome("activity-session-1")
 
             helix.create_chat_subscriptions.assert_called_once_with(
                 "session-1", "channel-1", "channel-1", broadcaster
             )
             helix.create_activity_subscriptions.assert_called_once_with(
-                "session-1", "channel-1", "channel-1", broadcaster
+                "activity-session-1", "channel-1", "channel-1", broadcaster
             )
-            self.assertEqual(socket_type.return_value.open.call_count, 1)
+            self.assertEqual(socket_type.call_count, 2)
         finally:
             service.disconnect()
 
@@ -622,24 +628,24 @@ class TwitchServiceTests(unittest.TestCase):
         service.state = TwitchConnectionState.CONNECTED
         states = []
         errors = []
+        health_updates = []
         Events.subscribe(
             "twitch_status_changed",
             lambda state, channel: states.append((state, channel)),
         )
         Events.subscribe("twitch_error", lambda message: errors.append(message))
+        Events.subscribe("twitch_transport_health_changed", lambda health: health_updates.append(health))
 
         with patch.object(Logger, "warning") as warning:
             service._receive_live_reconnecting(False)
             service._receive_live_reconnecting(False)
             service._receive_live_reconnected(False)
 
-        self.assertEqual(
-            states,
-            [
-                (TwitchConnectionState.RECONNECTING, "streamer"),
-                (TwitchConnectionState.CONNECTED, "streamer"),
-            ],
-        )
+        self.assertEqual(states, [])
+        self.assertIs(service.state, TwitchConnectionState.CONNECTED)
+        self.assertEqual([snapshot.chat for snapshot in health_updates], [
+            TwitchConnectionState.RECONNECTING, TwitchConnectionState.CONNECTED,
+        ])
         self.assertEqual(errors, [])
         warning.assert_called_once()
 
@@ -667,7 +673,7 @@ class TwitchServiceTests(unittest.TestCase):
                 TwitchConnectionState.RECONNECTING,
             )
             service._receive_live_reconnected(False)
-            service._receive_activity_reconnected(False)
+            service._receive_activity_reconnected(True)
         finally:
             Events.clear("twitch_transport_health_changed")
 
@@ -759,6 +765,205 @@ class TwitchServiceTests(unittest.TestCase):
 
         auth.recover_unauthorized.assert_called_once_with()
 
+    def _mock_transport_module(self, bot: TwitchToken | None):
+        broadcaster = TwitchToken("main", "fixture", 999, [], "42")
+        helix = Mock()
+        helix.get_user.return_value = {"id": "42"}
+        helix.get_badge_urls.return_value = {}
+        module = TwitchModule()
+        module._started = True
+        module.auth.token = broadcaster
+        module.bot_auth.token = bot
+        module.auth.store = Mock()
+        module.bot_auth.store = Mock()
+        service = module.service = TwitchService(
+            auth=module.auth, bot_auth=module.bot_auth, helix=helix,
+        )
+        service.local_listener = Mock()
+        service._start_cheermote_asset_load = Mock()
+        self.addCleanup(service.disconnect)
+        return module, service, helix, broadcaster
+
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
+    def test_bot_sign_out_does_not_reopen_broadcaster_activity_or_listener(self, socket_type):
+        bot = TwitchToken("bot", "fixture", 999, [], "43")
+        module, service, helix, broadcaster = self._mock_transport_module(bot)
+        service._start_automation_activity_subscriptions = Mock()
+        self.assertTrue(service.connect("streamer"))
+        old_chat = service.live_socket
+        activity = service.activity_socket
+        old_chat.on_welcome("bot-chat")
+        activity.on_welcome("main-activity")
+
+        module.bot_auth.sign_out()
+        self.assertTrue(module.reconcile_bot_auth(
+            TwitchAuthState.SIGNED_OUT, TwitchAuthState.SIGNED_IN,
+        ))
+
+        self.assertIs(service.activity_socket, activity)
+        self.assertIsNot(service.live_socket, old_chat)
+        old_chat.close.assert_called_once()
+        activity.close.assert_not_called()
+        service.local_listener.stop.assert_not_called()
+        module.bot_auth.store.clear.assert_called_once()
+        self.assertEqual(module.auth.store.mock_calls, [])
+        service.live_socket.on_welcome("main-chat")
+        helix.create_chat_subscriptions.assert_called_with("main-chat", "42", "42", broadcaster)
+        helix.create_activity_subscriptions.assert_called_once_with(
+            "main-activity", "42", "42", broadcaster,
+        )
+        service._start_automation_activity_subscriptions.assert_called_once_with(
+            "main-activity", broadcaster,
+        )
+        self.assertEqual(socket_type.call_count, 3)
+
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
+    def test_bot_handoffs_keep_activity_session_and_dispatch_one_automation_event(self, socket_type):
+        module, service, helix, broadcaster = self._mock_transport_module(None)
+        trigger = object()
+        module.trigger_store = Mock()
+        module.trigger_store.evaluate.return_value = [trigger]
+        module._context = Mock(execution_recorder=None)
+        Events.subscribe("twitch_event", lambda twitch_event: module.observe_activity(twitch_event))
+        states = []
+        Events.subscribe("twitch_status_changed", lambda state, channel: states.append(state))
+        messages = []
+        Events.subscribe("twitch_message_received", lambda chat_message: messages.append(chat_message))
+
+        with patch("products.hub.twitch.service.Thread", side_effect=lambda **kw: Mock(start=kw["target"])):
+            self.assertTrue(service.connect("streamer"))
+            activity = service.activity_socket
+            initial_chat = service.live_socket
+            activity.on_welcome("main-activity")
+            activity.on_welcome("main-activity")
+        initial_chat.on_welcome("main-chat")
+        cancel = service._automation_subscription_cancel
+        states.clear()
+
+        bot_a = TwitchToken("bot-a", "fixture", 999, [], "43")
+        bot_b = TwitchToken("bot-b", "fixture", 999, [], "44")
+        event = TwitchEvent(
+            "stream.online", "1", datetime.now(timezone.utc), "one-event", "42",
+            "streamer", "Streamer", TwitchEventTransport.WEBSOCKET, {"event": {}},
+        )
+        for index, token in enumerate((bot_a, bot_b, None)):
+            with self.subTest(index=index):
+                previous_chat = service.live_socket
+                module.bot_auth.token = token
+                if index == 1:
+                    # The auth worker committed the new token before the UI
+                    # had a chance to replace the old Qt socket.
+                    previous_chat.on_bus_event(event)
+                self.assertTrue(module.reconcile_bot_auth(
+                    TwitchAuthState.SIGNED_IN if token else TwitchAuthState.SIGNED_OUT,
+                    TwitchAuthState.WAITING if token else TwitchAuthState.SIGNED_IN,
+                ))
+                previous_chat.close.assert_called_once()
+                previous_chat.deleteLater.assert_called_once()
+                previous_chat.on_welcome("retired-welcome")
+                previous_chat.on_reconnecting(False)
+                previous_chat.on_revocation("authorization_revoked")
+                previous_chat.on_message(object())
+                previous_chat.on_bus_event(event)
+                previous_chat.on_reconnected(True)
+                self.assertIs(service.activity_socket, activity)
+                self.assertIs(service.transport_health.eventsub, TwitchConnectionState.CONNECTED)
+                self.assertIs(service.transport_health.chat, TwitchConnectionState.RECONNECTING)
+                self.assertFalse(cancel.is_set())
+                if index == 1:
+                    activity.on_bus_event(event)
+                service.live_socket.on_welcome(f"chat-{index}")
+                service.live_socket.on_welcome(f"chat-{index}")
+                self.assertIs(service.transport_health.chat, TwitchConnectionState.CONNECTED)
+
+        module.trigger_store.evaluate.assert_called_once_with(event)
+        module._context.automation.publish_trigger.assert_called_once_with(trigger, defer=True)
+        self.assertEqual(messages, [])
+        self.assertEqual(states, [])
+        self.assertEqual(socket_type.call_count, 5)
+        self.assertEqual(helix.create_chat_subscriptions.call_args_list, [
+            unittest.mock.call("main-chat", "42", "42", broadcaster),
+            unittest.mock.call("chat-0", "42", "43", bot_a),
+            unittest.mock.call("chat-1", "42", "44", bot_b),
+            unittest.mock.call("chat-2", "42", "42", broadcaster),
+        ])
+        helix.create_activity_subscriptions.assert_called_once_with(
+            "main-activity", "42", "42", broadcaster,
+        )
+        helix.create_automation_activity_subscriptions.assert_called_once()
+        activity.close.assert_not_called()
+        service.local_listener.start.assert_called_once()
+        service.local_listener.stop.assert_not_called()
+        helix.get_user.assert_called_once()
+        self.assertIs(module.auth.token, broadcaster)
+        self.assertEqual(module.auth.store.mock_calls, [])
+        self.assertEqual(module.bot_auth.store.mock_calls, [])
+
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
+    def test_same_bot_reauthorization_and_reconnect_stay_on_chat_transport(self, socket_type):
+        bot = TwitchToken("bot", "fixture", 999, [], "43")
+        module, service, helix, broadcaster = self._mock_transport_module(bot)
+        service._start_automation_activity_subscriptions = Mock()
+        self.assertTrue(service.connect("streamer"))
+        chat, activity = service.live_socket, service.activity_socket
+        activity.on_welcome("main-activity")
+        chat.on_welcome("bot-chat")
+        renewed = TwitchToken("new-bot", "fixture", 999, [], "43")
+        module.bot_auth.token = renewed
+        self.assertFalse(module.reconcile_bot_auth(TwitchAuthState.SIGNED_IN, TwitchAuthState.WAITING))
+        self.assertIs(service.live_socket, chat)
+        chat.on_reconnecting(True)
+        chat.on_reconnected(True)
+        helix.create_chat_subscriptions.assert_called_once()
+        chat.on_reconnecting(False)
+        chat.on_welcome("fresh-bot-chat")
+        chat.on_reconnected(False)
+        helix.create_chat_subscriptions.assert_called_with("fresh-bot-chat", "42", "43", renewed)
+        self.assertIs(service.transport_health.eventsub, TwitchConnectionState.CONNECTED)
+
+        chat.on_revocation("authorization_revoked")
+        self.assertIs(service.transport_health.chat, TwitchConnectionState.ERROR)
+        self.assertIs(service.transport_health.eventsub, TwitchConnectionState.CONNECTED)
+        self.assertTrue(module.reconcile_bot_auth(TwitchAuthState.SIGNED_IN, TwitchAuthState.WAITING))
+        self.assertIsNot(service.live_socket, chat)
+        self.assertIs(service.activity_socket, activity)
+        service.live_socket.on_welcome("reauthorized-chat")
+        helix.create_chat_subscriptions.assert_called_with("reauthorized-chat", "42", "43", renewed)
+        helix.create_activity_subscriptions.assert_called_once_with("main-activity", "42", "42", broadcaster)
+        self.assertEqual(socket_type.call_count, 3)
+
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
+    def test_activity_native_transfer_and_fresh_recovery_keep_chat_untouched(self, socket_type):
+        bot = TwitchToken("bot", "fixture", 999, [], "43")
+        _module, service, helix, broadcaster = self._mock_transport_module(bot)
+        with patch("products.hub.twitch.service.Thread", side_effect=lambda **kw: Mock(start=kw["target"])):
+            self.assertTrue(service.connect("streamer"))
+            activity, chat = service.activity_socket, service.live_socket
+            activity.on_welcome("main-activity")
+            chat.on_welcome("bot-chat")
+            original_cancel = service._automation_subscription_cancel
+            activity.on_reconnecting(True)
+            activity.on_reconnected(True)
+            self.assertFalse(original_cancel.is_set())
+            helix.create_activity_subscriptions.assert_called_once()
+            helix.create_automation_activity_subscriptions.assert_called_once()
+
+            activity.on_reconnecting(False)
+            self.assertTrue(original_cancel.is_set())
+            activity.on_welcome("fresh-main-activity")
+            activity.on_reconnected(False)
+        self.assertIs(service.activity_socket, activity)
+        self.assertIs(service.live_socket, chat)
+        self.assertIs(service.transport_health.eventsub, TwitchConnectionState.CONNECTED)
+        self.assertIs(service.transport_health.chat, TwitchConnectionState.CONNECTED)
+        helix.create_activity_subscriptions.assert_called_with(
+            "fresh-main-activity", "42", "42", broadcaster,
+        )
+        self.assertEqual(helix.create_activity_subscriptions.call_count, 2)
+        self.assertEqual(helix.create_automation_activity_subscriptions.call_count, 2)
+        helix.create_chat_subscriptions.assert_called_once_with("bot-chat", "42", "43", bot)
+        self.assertEqual(socket_type.call_count, 2)
+
     def test_ads_actions_require_broadcaster_ads_scopes(self) -> None:
         token = TwitchToken(
             "access",
@@ -828,7 +1033,8 @@ class TwitchServiceTests(unittest.TestCase):
             featured_only=True,
         )
 
-    def test_same_account_cannot_fill_broadcaster_and_bot_slots(self) -> None:
+    @patch("products.hub.twitch.service.TwitchEventSubSocket", side_effect=lambda **kw: Mock(**kw))
+    def test_same_account_uses_broadcaster_only_without_interruption(self, socket_type: Mock) -> None:
         token = TwitchToken(
             "access",
             "refresh",
@@ -839,19 +1045,30 @@ class TwitchServiceTests(unittest.TestCase):
         )
         helix = Mock()
         helix.get_user.return_value = {"id": "same-1"}
+        bot_token = TwitchToken("bot", "fixture", 999, [], "same-1")
         service = TwitchService(
             auth=Mock(token=token),
-            bot_auth=Mock(token=token),
+            bot_auth=Mock(token=bot_token),
             helix=helix,
         )
+        service.local_listener = Mock()
+        self.addCleanup(service.disconnect)
         errors = []
         Events.subscribe(
             "twitch_error",
             lambda message: errors.append(message),
         )
 
-        self.assertFalse(service.connect("testbot"))
+        self.assertTrue(service.connect("testbot"))
+        service.live_socket.on_welcome("main-chat")
+        service.activity_socket.on_welcome("main-activity")
         self.assertIn("same Twitch account", errors[0])
+        self.assertEqual(service.transport_health.chat_accounts, frozenset({"main"}))
+        self.assertEqual(socket_type.call_count, 2)
+        helix.create_chat_subscriptions.assert_called_once_with("main-chat", "same-1", "same-1", token)
+        helix.create_activity_subscriptions.assert_called_once_with(
+            "main-activity", "same-1", "same-1", token,
+        )
 
     def test_chat_moderation_notification_emits_notice(self) -> None:
         notices = []

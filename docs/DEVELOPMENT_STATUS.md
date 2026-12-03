@@ -64,6 +64,22 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
+**Twitch Bot Transport Continuity — stabilization, awaiting acceptance.**
+Bot auth previously used the full Twitch disconnect/reconnect. That closed
+both EventSub sockets, cancelled pending broadcaster registration, and
+restarted the local listener. The injected bot sign-out regression reproduced
+the loss before the fix. Chat and broadcaster activity now have separate
+socket ownership even when the broadcaster authorizes both. A bot identity
+change replaces only chat; a healthy same-account reauthorization keeps it,
+while an unhealthy chat session can reopen without touching broadcaster
+activity. Socket generations and pinned auth slots reject retired callbacks.
+No scopes, credential-storage rules, task IDs, or event catalog entries
+changed. Focused validation passed 171 tests and 46 subtests. The uninterrupted
+full regression run passed 2,013 tests and 544 subtests (exit 0; no failures,
+skips, or native exits). Python compilation and `git diff --check` passed.
+This does not resolve the historical native crash. Live authenticated
+validation remains outstanding.
+
 **2026-12-03 — Twitch Chat Send responsiveness integrated; signed-out
 packaged acceptance passed.**
 The manual broadcaster composer called the blocking Helix send directly

@@ -1006,6 +1006,7 @@ def _twitch_entries() -> tuple[WikiEntry, ...]:
                     "Current capabilities",
                     (
                         "Broadcaster and optional bot authentication.",
+                        "Changing the bot reconnects chat without interrupting broadcaster activity or its Automation subscriptions.",
                         "A temporary Twitch sign-in failure keeps saved credentials and retries automatically. Reauthorize when Account shows Needs Reauthorization. Explicit sign-out removes only the selected account's saved credentials.",
                         "Live chat, Command and Keyword / Phrase triggers, and current moderation actions.",
                         "In Live chat, type { for global Variables, / for supported Twitch commands, ! for registered chat commands, or @ for known Twitch chatters. Variables resolve only when sent; unavailable placeholders stay visible.",

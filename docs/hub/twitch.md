@@ -55,10 +55,17 @@ dependencies are defined in the
 - `products/hub/twitch/live.py` resolves Helix resources and owns the EventSub WebSocket.
 - The WebSocket handles welcome, keepalive, reconnect, notification,
   revocation, and duplicate message IDs.
-- With one identity, chat and authorized activity subscriptions share a socket.
-  With a separate bot identity, Hub opens a bot-authorized chat socket and a
-  broadcaster-authorized activity socket because Twitch binds WebSocket
-  subscriptions to the authorizing user.
+- Hub keeps separate EventSub connections for chat and broadcaster activity,
+  even without a bot. The chat connection uses the optional bot when it is a
+  different signed-in user; otherwise it uses the broadcaster.
+- Changing or signing out the bot replaces only the chat reader. Broadcaster
+  activity and Automation subscriptions stay active. Reauthorizing the same
+  healthy bot retains its chat connection; if chat needs recovery, Hub opens
+  a fresh chat session with the new authorization. The Account page shows
+  chat recovery separately from broadcaster activity.
+- If both slots have the same Twitch identity, Hub reports the conflict and
+  uses the broadcaster for chat. Sign in with a different bot to use the bot
+  slot. No second reader is registered for that identity.
 - Paginated Helix collections are followed until Twitch omits the next cursor.
 - Temporary GET failures and rate limits use bounded retry/backoff.
 

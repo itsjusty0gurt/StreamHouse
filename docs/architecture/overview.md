@@ -1282,14 +1282,22 @@ the broadcaster's credentials.
 - `TwitchHelixClient` for REST resources and actions;
 - `TwitchEventSubSocket` for EventSub WebSocket sessions.
 
-`products/hub/twitch/service.py` coordinates auth, broadcaster channel identity, one or two
+`products/hub/twitch/service.py` coordinates auth, broadcaster channel identity, two
 EventSub sockets, subscription creation, parsing, and public operations used by
-UI/tasks.
+UI/tasks. Chat and activity have distinct ownership even when both use the
+broadcaster token.
 
-With a separate bot identity:
-
-- bot-authorized socket handles chat;
-- broadcaster-authorized socket handles channel activity/moderation scopes.
+- The chat socket uses the selected bot or broadcaster identity. A bot
+  identity replacement retires only this socket. A healthy same-identity
+  reauthorization keeps its subscriptions and supplies the latest token on a
+  future fresh welcome.
+- The broadcaster-authorized activity socket owns channel activity,
+  moderation and Automation subscriptions, and its own recovery. Bot
+  reconciliation neither closes it nor resets its deduplication, registration
+  state or the local HTTP listener.
+- Socket-specific generations reject callbacks from retired connections.
+  Fresh welcomes register each role once; Twitch-directed session transfers
+  retain server-side subscriptions rather than creating them again.
 
 `TwitchService.transport_health` is the read-only authority for the current
 chat and broadcaster EventSub transport states plus the accounts participating
