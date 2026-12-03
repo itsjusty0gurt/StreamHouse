@@ -367,7 +367,8 @@ class TwitchServiceTests(unittest.TestCase):
         self.assertIs(bot_auth.state, TwitchAuthState.ERROR)
         self.assertEqual(helix.send_chat_message.call_count, 1)
         client.refresh.assert_called_once_with(bot)
-        store.clear.assert_called_once_with()
+        store.clear.assert_not_called()
+        store.save.assert_not_called()
         self.assertIs(service.auth.token, broadcaster)
 
     def test_bot_chat_retry_401_stops_and_marks_bot_auth_for_attention(self) -> None:

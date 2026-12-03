@@ -26,8 +26,16 @@ dependencies are defined in the
   remains authoritative for cooldowns and target eligibility.
 - The broadcaster grants `channel:bot`. The bot login requests
   `user:read:chat`, `user:write:chat`, and `user:bot`.
-- Existing tokens survive application and EventSub disconnects. Only explicit
-  sign-out deletes credentials.
+- Existing credentials survive application and EventSub disconnects, temporary
+  network/API failures, and failed attempts to read protected storage. Only
+  explicit sign-out deletes that account's file. Hub keeps a still-valid session
+  when renewal or validation is temporarily interrupted. If a session cannot be
+  used yet, **Twitch > Account** shows **Temporarily Unavailable** and the existing
+  maintenance timer retries automatically. A rejected access token is renewed
+  where possible; a confirmed unusable grant shows **Needs Reauthorization**
+  and is not used. Successful validation or reauthorization replaces the
+  stored credentials; it never acts on the other account. A rotated grant can
+  be retained for later validation without being used for Twitch requests yet.
 - Broadcaster and optional bot setup is presented under **Twitch > Account**.
   The page uses these module-owned auth services, shows each identity and
   connection state independently, and loads profile images through the existing

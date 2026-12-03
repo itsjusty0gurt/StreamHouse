@@ -450,6 +450,14 @@ class TwitchAccountPageTests(unittest.TestCase):
         self.assertNotEqual(self.page.main_card.status_label.text(), "Connected")
         self.assertEqual(self.page.main_card.connect_button.text(), "Reconnect")
 
+    def test_temporary_unavailability_is_not_presented_as_reauthorization(self) -> None:
+        self.page.set_main_auth_state(
+            TwitchAuthState.UNAVAILABLE, "Will retry automatically", set(), None,
+        )
+        self.assertEqual(self.page.main_card.status_label.text(), "Temporarily Unavailable")
+        self.assertTrue(self.page.main_card.disconnect_button.isEnabled())
+        self.assertEqual(self.page.bot_card.status_label.text(), "Needs Setup")
+
     def test_existing_auth_actions_reuse_independent_services(self) -> None:
         main_token = self._token("main-1", "streamer", TWITCH_SCOPES)
         bot_token = self._token("bot-1", "helperbot", TWITCH_BOT_SCOPES)

@@ -538,7 +538,9 @@ class TwitchModule:
 
         if not self._started:
             return False
-        if state in {TwitchAuthState.ERROR, TwitchAuthState.SIGNED_OUT}:
+        if state in {
+            TwitchAuthState.ERROR, TwitchAuthState.SIGNED_OUT, TwitchAuthState.UNAVAILABLE,
+        }:
             self.service.disconnect()
             return False
         if state is not TwitchAuthState.SIGNED_IN or previous_state is state:
@@ -571,6 +573,7 @@ class TwitchModule:
                 TwitchAuthState.SIGNED_IN,
                 TwitchAuthState.SIGNED_OUT,
                 TwitchAuthState.ERROR,
+                TwitchAuthState.UNAVAILABLE,
             }
         ):
             return False
