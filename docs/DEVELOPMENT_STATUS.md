@@ -64,7 +64,8 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
-**Twitch Bot Transport Continuity — stabilization, awaiting acceptance.**
+**2026-12-03 — Twitch Bot Transport Continuity integrated; signed-out
+packaged acceptance passed.**
 Bot auth previously used the full Twitch disconnect/reconnect. That closed
 both EventSub sockets, cancelled pending broadcaster registration, and
 restarted the local listener. The injected bot sign-out regression reproduced
@@ -77,8 +78,22 @@ No scopes, credential-storage rules, task IDs, or event catalog entries
 changed. Focused validation passed 171 tests and 46 subtests. The uninterrupted
 full regression run passed 2,013 tests and 544 subtests (exit 0; no failures,
 skips, or native exits). Python compilation and `git diff --check` passed.
-This does not resolve the historical native crash. Live authenticated
-validation remains outstanding.
+At integration, the focused gate again passed 171 tests and 46 subtests.
+The bounded review found no blocker: bot handoffs keep broadcaster
+registrations intact, native transfers retain subscriptions, fresh sessions
+register only their own transport, and retired callbacks do not dispatch
+Automation. The historical native crash remains unresolved.
+
+The isolated Windows package from
+`a45e7d0782d2d2092c244b6a9ed867744d4fcb8d` showed
+`Version 0.4.0-alpha — Twitch Bot Transport Continuity` on the Dashboard.
+Both Windows version fields were `0.3.0-alpha`. With a fresh disposable
+profile, both Account cards showed Not connected and Live showed an empty
+activity feed and disabled Send. The test instance exited cleanly without
+leaving credential files or crash artifacts. No authentication or live
+Twitch actions were performed. Authenticated bot change, sign-out and
+reauthorization, including broadcaster delivery and reconnect continuity,
+remain to be verified against Twitch.
 
 **2026-12-03 — Twitch Chat Send responsiveness integrated; signed-out
 packaged acceptance passed.**
