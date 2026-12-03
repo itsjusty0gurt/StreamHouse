@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QProxyStyle,
+    QScrollArea,
     QSizePolicy,
     QStyle,
     QToolButton,
@@ -713,7 +714,14 @@ class LiveWorkspace(QWidget):
         controls.addWidget(self.panels_button)
         controls.addWidget(self.reset_button)
         layout.addLayout(controls)
-        layout.addWidget(self.host, 1)
+        # The main stack deliberately allows small windows. Give the native
+        # dock tree its minimum instead of squeezing tabs into their contents.
+        dock_scroll = QScrollArea(self)
+        dock_scroll.setObjectName("liveDockScrollArea")
+        dock_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        dock_scroll.setWidgetResizable(True)
+        dock_scroll.setWidget(self.host)
+        layout.addWidget(dock_scroll, 1)
 
         all_contributions = list(contributions) + [
             ModuleDockContribution(

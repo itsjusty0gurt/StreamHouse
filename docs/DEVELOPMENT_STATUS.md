@@ -180,6 +180,28 @@ native exit. Changed Python files compiled and the Git diff check passed.
 No new full-suite run was used for this layout correction; the documented
 full regression gate remains open.
 
+**2026-12-02 — Small-window Pass 4 correction.** The packaged Chat spacing
+check passed at normal size but exposed overlapping tabs and composer controls
+at approximately 858 × 437. Qt was squeezing the Live dock host below the
+native dock layout minimum. The Live dock viewport now scrolls only when
+needed instead of shrinking the dock tree below that minimum. The workspace
+controls stay fixed; the main window minimum, existing dock IDs and state,
+and bottom-anchored responsive composer are unchanged. The focused gate
+passed 31 tests and four subtests, including landscape 858 × 437, 520 × 360,
+portrait resizing, access to the composer, and preservation of a draft.
+Changed Python files compiled and Git diff checks passed.
+
+The uninterrupted full attempt collected 1,990 tests and stopped after
+483 passes at `test_accepted_slash_action_clears_input_without_sending_raw_chat`
+with `0xC0000005` in the MainWindow fixture's deferred-delete cleanup. The
+ordered replay on the unmodified `0ee004e` package source reproduced that
+same exit, in the same test and cleanup call, after the same 483 passes.
+This establishes that the failure occurs without the viewport correction;
+it neither establishes the native root cause nor clears the full gate.
+The edited replay completed the same ordered prefix: 489 tests and 125
+subtests passed. This supports proceeding to isolated signed-out acceptance,
+not treating the interrupted full suite as a pass.
+
 **Twitch Pass 3 — Engagement UI and Activity Feed; offline accepted and merged into `develop`.**
 The Twitch workspace adds Polls, Predictions, and read-only Hype Train in
 the Engagement tab. The broadcaster's current or latest results come from

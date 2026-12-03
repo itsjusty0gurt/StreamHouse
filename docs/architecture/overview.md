@@ -1595,6 +1595,10 @@ dock without creating a second Twitch runtime. `twitch.stream-information`
 uses the existing contribution registry and stays hidden by default. The
 Twitch module owns the form, transient drafts, Helix operations, and
 EventSub reconciliation; future providers can supply their own panels.
+The Live controls row stays in place while a scroll area gives the native dock
+host at least its computed minimum dimensions. When the workspace is too small
+for the dock tree, scrollbars expose the rest instead of overlapping dock tabs
+and contents or imposing a larger minimum on the main window.
 Core Quick Actions persist stable routine
 references in `automation/quick_actions.json` and invoke them through the normal
 `AutomationService` queue/execution path. Schema v2 keeps action order as an

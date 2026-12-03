@@ -801,8 +801,9 @@ restart using the same disposable data directory and confirm restoration,
 then try Reset to Default Layout. Resize, tab, and float Twitch Chat. Its
 history should fill the height above the bottom-anchored composer. Narrow
 the dock until the message field sits above the Variable Picker and Send,
-then widen it to return to one row. Confirm the saved Channel Information
-page still opens separately.
+then widen it to return to one row. If the whole Live layout no longer fits,
+use the workspace scrollbars to reach the dock and its controls. Confirm the
+saved Channel Information page still opens separately.
 Signed-out testing cannot populate the published card or editor. Mocked tests cover the artwork
 fallback, populated drafts, dropdown placement, Enter/Escape and outside
 clicks, title limits, tag cards, stale responses, and write outcomes.

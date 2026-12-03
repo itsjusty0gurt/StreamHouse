@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     QMimeData,
     QPoint,
     QRect,
+    QSize,
     QThread,
     Qt,
 )
@@ -36,6 +37,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QTabBar,
     QSizePolicy,
     QWidget,
 )
@@ -840,6 +842,73 @@ class MainWindowTests(unittest.TestCase):
         self.assertFalse(chat.isFloating())
         chat.raise_()
         check_geometry()
+
+    def test_small_live_workspace_keeps_chat_controls_clear_of_dock_tabs(self) -> None:
+        ui = self.window.ui
+        workspace = self.window.live_workspace
+        host = workspace.host
+        chat = workspace.docks["twitch.chat"]
+        activity = workspace.docks["twitch.activity"]
+        chatters = workspace.docks["twitch.chatters"]
+        scroll = workspace.findChild(QScrollArea, "liveDockScrollArea")
+        self.assertIsNotNone(scroll)
+        composer = ui.twitchSendEdit.parentWidget()
+        ui.twitchSendEdit.setText("Unsent draft")
+
+        def settle_layout() -> None:
+            self.application.processEvents()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            self.application.processEvents()
+
+        self.window.resize(1500, 850)
+        self.window.show()
+        self.window.show_live()
+        settle_layout()
+        host.tabifyDockWidget(chatters, chat)
+        chat.raise_()
+        settle_layout()
+
+        for mode, width, height in (
+            ("landscape", 858, 437), ("portrait", 580, 740),
+            ("landscape", 1300, 780), ("landscape", 520, 360),
+        ):
+            with self.subTest(mode=mode, width=width, height=height):
+                combo = self.window.layout_mode_combo
+                combo.setCurrentIndex(combo.findData(mode))
+                self.window.resize(width, height)
+                host.resizeDocks([activity, chatters], [600, 215], Qt.Orientation.Horizontal)
+                chat.raise_()
+                settle_layout()
+                tabs, = (bar for bar in host.findChildren(QTabBar) if bar.isVisible())
+                controls = QRect(composer.mapTo(host, QPoint()), composer.size())
+                tab_rect = QRect(tabs.mapTo(host, QPoint()), tabs.size())
+                self.assertEqual(self.window.size(), QSize(width, height))
+                self.assertIn(chat, host.tabifiedDockWidgets(chatters))
+                self.assertFalse(
+                    controls.intersects(tab_rect),
+                    (controls, tab_rect, host.size(), host.minimumSizeHint()),
+                )
+                self.assertTrue(
+                    ui.twitchChatTab.rect().contains(composer.geometry()),
+                    (ui.twitchChatTab.size(), composer.geometry()),
+                )
+                self.assertGreaterEqual(host.width(), host.minimumSizeHint().width())
+                self.assertGreaterEqual(host.height(), host.minimumSizeHint().height())
+                if width == 1300:
+                    self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                    self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+                elif width == 520:
+                    self.assertGreater(scroll.horizontalScrollBar().maximum(), 0)
+                    self.assertGreater(scroll.verticalScrollBar().maximum(), 0)
+                for control in (ui.twitchSendEdit, ui.twitchSendButton, self.window.twitch_chat_variable_picker):
+                    scroll.ensureWidgetVisible(control, 0, 0)
+                    bounds = QRect(control.mapTo(scroll.viewport(), QPoint()), control.size())
+                    # Wide edit fields can exceed the viewport, but their start
+                    # and both buttons must be reachable in the dock area.
+                    self.assertTrue(scroll.viewport().rect().contains(bounds.topLeft()))
+                    if control is not ui.twitchSendEdit:
+                        self.assertTrue(scroll.viewport().rect().contains(bounds))
+                self.assertEqual(ui.twitchSendEdit.text(), "Unsent draft")
 
     def test_stream_information_is_a_live_panel_and_not_the_saved_channel_page(self) -> None:
         workspace = self.window.live_workspace
