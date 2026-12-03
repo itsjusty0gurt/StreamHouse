@@ -106,6 +106,12 @@ Authored placeholders remain in the editor and resolve through
 `VariableRegistry` only when Send is pressed. Contextual or temporary Automation
 Variables are excluded because chat has no trigger execution context; missing or
 currently unavailable placeholders remain visible in the outbound text.
+Manual messages still send as the broadcaster. Send pauses while the current
+submission is pending, but you can type the next draft. A successful send
+clears only the draft that was submitted; a failed or obsolete completion does
+not clear what is in the editor. Hub does not automatically retry a manual
+message when delivery is uncertain. Slash commands retain their existing
+confirmation and action handling.
 
 **Twitch > Raid** uses Get Followed Streams with the broadcaster's
 `user:read:follows` permission. Twitch returns only followed broadcasters that

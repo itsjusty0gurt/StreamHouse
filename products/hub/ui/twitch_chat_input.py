@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from typing import Callable, Iterable
+from threading import Event
+from typing import TYPE_CHECKING, Callable, Iterable
 
-from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRunnable, QThreadPool, Qt, Signal, Slot
 from PySide6.QtWidgets import QBoxLayout, QHBoxLayout, QLineEdit, QSizePolicy, QWidget
 
 from products.hub.automation.variable_registry import (
@@ -26,6 +27,10 @@ from products.hub.ui.variable_autocomplete import (
     TextCompletions, TextSuggestion, VariableAutocomplete,
 )
 from products.hub.ui.variable_picker import VariablePickerButton
+from shared.streamhouse_runtime.redaction import redact_secret_text
+
+if TYPE_CHECKING:
+    from products.hub.twitch.service import ManualChatSend, TwitchService
 
 
 def is_chat_variable(definition: VariableDefinition) -> bool:
@@ -140,12 +145,13 @@ class TwitchChatInputController(QObject):
         popup = self.autocomplete.popup
         return popup is not None and popup.isVisible()
 
-    def record_sent(self, message: str) -> None:
+    def record_sent(self, message: str, *, keep_editing: bool = False) -> None:
         clean = message.strip()
         if clean and (not self.history or self.history[-1] != clean):
             self.history.append(clean)
-        self.autocomplete.dismiss()
-        self._leave_history()
+        if not keep_editing:
+            self.autocomplete.dismiss()
+            self._leave_history()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if (
@@ -258,6 +264,105 @@ class TwitchChatInputController(QObject):
     def _leave_history(self) -> None:
         self._history_index = None
         self._history_draft = ""
+
+
+class _ManualSendSignals(QObject):
+    finished = Signal(object, bool, str)
+
+
+class _ManualSendWorker(QRunnable):
+    def __init__(self, service: TwitchService, request: ManualChatSend) -> None:
+        super().__init__()
+        self.service = service
+        self.request = request
+        self.cancelled = Event()
+        self.signals = _ManualSendSignals()
+
+    def run(self) -> None:
+        try:
+            sent, error = self.service.send_manual_chat(self.request, self.cancelled)
+        except Exception as exc:
+            sent, error = False, redact_secret_text(f"Could not send Twitch message: {exc}")
+        self.signals.finished.emit(self, sent, error)
+
+
+class TwitchManualChatSender(QObject):
+    """One composer submission at a time, with Qt-owned completion and draft state."""
+
+    busy_changed = Signal(bool)
+    failed = Signal(str)
+
+    def __init__(
+        self, service: TwitchService, edit: QLineEdit, chat_input: TwitchChatInputController,
+    ) -> None:
+        super().__init__(edit)
+        self._service = service
+        self._edit = edit
+        self._chat_input = chat_input
+        self._worker: _ManualSendWorker | None = None
+        self._started = False
+        self._stopped = False
+        self._revision = 0
+        self._draft_revision = 0
+        self._authored = ""
+        edit.textChanged.connect(self._draft_changed)
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None
+
+    @Slot(str)
+    def _draft_changed(self, _text: str) -> None:
+        self._revision += 1
+
+    def submit(self, authored: str, rendered: str, *, defer: bool = False) -> None:
+        if self.busy or self._stopped:
+            return
+        try:
+            request = self._service.prepare_manual_chat_send(rendered)
+        except ValueError as error:
+            self.failed.emit(str(error))
+            return
+        worker = _ManualSendWorker(self._service, request)
+        worker.signals.finished.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        self._worker = worker
+        self._started = False
+        self._authored = authored
+        self._draft_revision = self._revision
+        self.busy_changed.emit(True)
+        if not defer:
+            self.start_pending()
+
+    def start_pending(self) -> None:
+        if self._stopped or self._worker is None or self._started:
+            return
+        self._started = True
+        # The existing global pool keeps a running HTTP request independent of
+        # the widget lifetime; closing Hub does not join it on the GUI thread.
+        QThreadPool.globalInstance().start(self._worker)
+
+    @Slot(object, bool, str)
+    def _finish(self, worker: _ManualSendWorker, sent: bool, error: str) -> None:
+        if self._stopped or worker is not self._worker:
+            return
+        self._worker = None
+        if self._service.manual_chat_send_is_current(worker.request):
+            if sent:
+                unchanged = self._revision == self._draft_revision
+                self._chat_input.record_sent(self._authored, keep_editing=not unchanged)
+                if unchanged:
+                    self._edit.clear()
+            elif error:
+                self.failed.emit(error)
+        self._authored = ""
+        self.busy_changed.emit(False)
+
+    def shutdown(self) -> None:
+        self._stopped = True
+        if self._worker is not None:
+            self._worker.cancelled.set()
+            self._worker = None
+        self._authored = ""
 
 
 class _SlashWorkerSignals(QObject):

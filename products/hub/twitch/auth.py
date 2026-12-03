@@ -217,6 +217,11 @@ class TwitchAuthService:
             elif self._pending_token is not None:
                 self._run_async(self._validate_saved, self._pending_token, self._generation)
 
+    @property
+    def session_generation(self) -> int:
+        """Identify explicit sign-in/sign-out boundaries, not token renewals."""
+        return self._generation
+
     def missing_scopes(self, scopes: set[str] | frozenset[str]) -> set[str]:
         granted = set(self.token.scopes) if self.token is not None else set()
         return set(scopes) - granted

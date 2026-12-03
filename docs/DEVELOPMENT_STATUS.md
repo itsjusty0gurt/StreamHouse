@@ -64,6 +64,29 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
+**Twitch Chat Send responsiveness — stabilization, awaiting acceptance.**
+The manual broadcaster composer called the blocking Helix send directly
+from the GUI slot. With an injected delayed response, a pending Qt timer
+could not run until that call returned. The current composer submits one
+message at a time through the existing Qt worker pool and leaves the editor
+usable. The request is tied to its broadcaster and connection/auth session.
+An earlier slash action retains priority, and the successful completion
+clears only the unchanged submitted draft. Failures keep the draft and
+report the existing error; stale results cannot alter a new session's UI.
+Queued work is cancelled at shutdown. An already-issued POST is not retried
+or recalled. No live Twitch writes were made.
+
+The focused MainWindow gate passed 18 tests and two subtests; the related
+service, authentication, input, and Wiki gate passed 132 tests and 52
+subtests. The first full run completed with 2,007 passes, 541 passing
+subtests, and two failures in older composer fixtures that still mocked
+the synchronous wrapper. The fixtures were updated to assert the same
+behavior at the Helix boundary, without production changes between runs.
+The final uninterrupted gate passed **2,009 tests and 541 subtests**,
+exit 0, without failures, errors, skips, or native exits. Compilation and
+`git diff --check` passed. The historical native crash cause remains
+unconfirmed; authenticated live delivery is not part of this acceptance.
+
 **2026-12-03 — Native regression gate stabilization (separate from Twitch
 credential retention).** The historical Windows access violations happened
 in both MainWindow deferred deletion and Qt network-manager construction.

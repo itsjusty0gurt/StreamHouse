@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from secrets import token_hex
 from threading import Event, Lock, Thread
 from time import monotonic
+from typing import Callable
 from urllib.error import HTTPError, URLError
 
 from products.hub.config.twitch import TWITCH_REDEMPTION_SCOPES
@@ -56,6 +57,15 @@ class TwitchTransportHealth:
     chat_accounts: frozenset[str] = frozenset()
 
 
+@dataclass(frozen=True, slots=True)
+class ManualChatSend:
+    connection_generation: int
+    auth_generation: int
+    broadcaster_id: str
+    sender_id: str
+    text: str = field(repr=False)
+
+
 class TwitchService:
     """UI-independent Twitch service with a local EventSub test transport."""
 
@@ -77,6 +87,7 @@ class TwitchService:
         self._raid_busy: set[str] = set()
         self._pending_raids: dict[str, tuple[str, float]] = {}
         self.state = TwitchConnectionState.DISCONNECTED
+        self._chat_connection_generation = 0
         self._transport_health = TwitchTransportHealth()
         self.channel = ""
         self.eventsub_secret = token_hex(32)
@@ -517,6 +528,52 @@ class TwitchService:
         )
         return sent
 
+    def prepare_manual_chat_send(self, text: str) -> ManualChatSend:
+        """Capture the composer channel and broadcaster identity at submission."""
+        if self.state is not TwitchConnectionState.CONNECTED or not self.broadcaster_user_id:
+            raise ValueError("Connect to Twitch before sending a message.")
+        auth = self.auth
+        token = auth.token if auth is not None else None
+        if auth is None or token is None or not token.user_id:
+            raise ValueError("Sign in with Twitch before sending.")
+        clean_text = text.strip()
+        if not clean_text:
+            raise ValueError("A chat message is required.")
+        return ManualChatSend(
+            self._chat_connection_generation, auth.session_generation,
+            self.broadcaster_user_id, token.user_id, clean_text,
+        )
+
+    def _manual_chat_token(self, request: ManualChatSend) -> TwitchToken | None:
+        auth = self.auth
+        token = auth.token if auth is not None else None
+        if (
+            self.state is not TwitchConnectionState.CONNECTED
+            or request.connection_generation != self._chat_connection_generation
+            or request.broadcaster_id != self.broadcaster_user_id
+            or auth is None or token is None
+            or request.auth_generation != auth.session_generation
+            or request.sender_id != token.user_id
+        ):
+            return None
+        return token
+
+    def manual_chat_send_is_current(self, request: ManualChatSend) -> bool:
+        return self._manual_chat_token(request) is not None
+
+    def send_manual_chat(self, request: ManualChatSend, cancelled: Event) -> tuple[bool, str]:
+        """Send once using the pinned destination; return errors to the owning composer."""
+        token = self._manual_chat_token(request)
+        if token is None or cancelled.is_set():
+            return False, ""
+        errors: list[str] = []
+        sent, _message_id = self._send_chat_message_request(
+            request.text, token, recover_bot=False,
+            error_label="Could not send Twitch message",
+            broadcaster_id=request.broadcaster_id, on_error=errors.append,
+        )
+        return sent, redact_secret_text(errors[0]) if errors else ""
+
     def send_pinned_message(self, text: str) -> tuple[bool, bool]:
         """Send through the bot account, then pin as the broadcaster."""
 
@@ -574,10 +631,21 @@ class TwitchService:
         *,
         recover_bot: bool,
         error_label: str,
+        broadcaster_id: str | None = None,
+        on_error: Callable[[str], None] | None = None,
     ) -> tuple[bool, str]:
+        destination = self.broadcaster_user_id if broadcaster_id is None else broadcaster_id
+
+        def report_error(detail: str) -> None:
+            message = f"{error_label}: {detail}"
+            if on_error is None:
+                self._report_error(message, change_state=False)
+            else:
+                on_error(message)
+
         try:
             message_id = self.helix.send_chat_message(
-                self.broadcaster_user_id,
+                destination,
                 token.user_id,
                 text,
                 token,
@@ -585,7 +653,7 @@ class TwitchService:
             return True, str(message_id or "")
         except HTTPError as error:
             if error.code != 401 or not recover_bot or self.bot_auth is None:
-                self._report_error(f"{error_label}: {error}", change_state=False)
+                report_error(str(error))
                 return False, ""
             Logger.info(
                 "Bot account token was rejected; attempting one refresh before retrying chat.",
@@ -593,10 +661,7 @@ class TwitchService:
             )
             refreshed = self.bot_auth.recover_unauthorized_and_wait(token)
             if refreshed is None or refreshed.user_id != token.user_id:
-                self._report_error(
-                    f"{error_label}: Bot account authentication requires attention.",
-                    change_state=False,
-                )
+                report_error("Bot account authentication requires attention.")
                 return False, ""
             try:
                 message_id = self.helix.send_chat_message(
@@ -608,16 +673,10 @@ class TwitchService:
             except HTTPError as retry_error:
                 if retry_error.code == 401:
                     self.bot_auth.reject_unauthorized_token(refreshed)
-                self._report_error(
-                    f"{error_label}: {retry_error}",
-                    change_state=False,
-                )
+                report_error(str(retry_error))
                 return False, ""
             except (URLError, OSError, ValueError) as retry_error:
-                self._report_error(
-                    f"{error_label}: {retry_error}",
-                    change_state=False,
-                )
+                report_error(str(retry_error))
                 return False, ""
             Logger.info(
                 "Outgoing bot chat succeeded after authentication recovery.",
@@ -625,7 +684,7 @@ class TwitchService:
             )
             return True, str(message_id or "")
         except (URLError, OSError, ValueError) as error:
-            self._report_error(f"{error_label}: {error}", change_state=False)
+            report_error(str(error))
             return False, ""
 
     def _chat_token(self):
@@ -1454,6 +1513,7 @@ class TwitchService:
     def _set_state(self, state: TwitchConnectionState) -> None:
         if self.state is state:
             return
+        self._chat_connection_generation += 1
         self.state = state
         Events.emit(
             "twitch_status_changed",
@@ -1504,6 +1564,8 @@ class TwitchService:
     ) -> None:
         message = redact_secret_text(message)
         if change_state:
+            if self.state is not TwitchConnectionState.ERROR:
+                self._chat_connection_generation += 1
             self.state = TwitchConnectionState.ERROR
             if transport_error:
                 self._set_transport_health(

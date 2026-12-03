@@ -1010,6 +1010,7 @@ def _twitch_entries() -> tuple[WikiEntry, ...]:
                         "Live chat, Command and Keyword / Phrase triggers, and current moderation actions.",
                         "In Live chat, type { for global Variables, / for supported Twitch commands, ! for registered chat commands, or @ for known Twitch chatters. Variables resolve only when sent; unavailable placeholders stay visible.",
                         "Use Up and Down to browse, Enter or Tab to insert, or click a suggestion. Escape dismisses the list. Selecting a suggestion does not send a message.",
+                        "Manual chat sends as the broadcaster. You can type the next draft while Send is pending; a reply from Twitch never clears newer text.",
                         "Enabled External Commands appear under ! but remain listings only. Hub does not run them.",
                         "New messages that mention your broadcaster account with @ are highlighted by default. Turn this off under Settings → Chat → Highlight broadcaster mentions.",
                         "Supported follows, subscriptions, cheers, raids, stream state, First Message, ads, and Channel Points events.",

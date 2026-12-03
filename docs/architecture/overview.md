@@ -1058,6 +1058,16 @@ removals preserve that reading state, while a full clear resets it. The view
 emits the selected structured entry, while reply/copy/user details and
 moderation are coordinated by `MainWindow`.
 
+The manual composer submits one message at a time through its Qt-owned
+sender in `products/hub/ui/twitch_chat_input.py`, without blocking the
+editor. The worker reuses TwitchService's Helix send path, with the
+broadcaster and connection/auth session captured at submission. It returns
+the result through a queued Qt slot rather than broadcasting stale errors.
+An earlier composer slash action takes precedence, and the slot only clears
+the unchanged submitted draft. Shutdown invalidates the receiver and
+cancels work that has not started; an already-issued request is not retried
+or recalled.
+
 EventSub already identifies cheermote fragments by prefix, Bits amount, and
 tier. `TwitchService` asynchronously caches the broadcaster/global definitions
 from Helix Get Cheermotes, and the renderer maps only those structured

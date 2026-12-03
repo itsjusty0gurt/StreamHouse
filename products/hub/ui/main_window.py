@@ -235,6 +235,7 @@ from products.hub.ui.structured_twitch_chat_view import TwitchChatView
 from products.hub.ui.twitch_chat_input import (
     TwitchChatComposer,
     TwitchChatInputController,
+    TwitchManualChatSender,
     TwitchSlashActionWorker,
     install_chat_variable_picker,
     is_twitch_action_message,
@@ -985,6 +986,11 @@ class MainWindow(QMainWindow):
             command_store=self.twitch_command_trigger_store,
             autocomplete=self.twitch_chat_variable_picker.autocomplete,
         )
+        self.twitch_manual_chat = TwitchManualChatSender(
+            self.twitch_service, self.ui.twitchSendEdit, self.twitch_chat_input,
+        )
+        self.twitch_manual_chat.busy_changed.connect(self._update_manual_chat_button)
+        self.twitch_manual_chat.failed.connect(self._report_manual_chat_error)
         self.highlight_broadcaster_mentions_check = QCheckBox(
             "Highlight broadcaster mentions"
         )
@@ -4419,6 +4425,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def send_twitch_message(self) -> None:
+        if self._shutting_down or self.twitch_manual_chat.busy:
+            return
         self.ui.twitchErrorLabel.clear()
         authored_text = self.ui.twitchSendEdit.text()
         rendered_text = render_chat_message(
@@ -4433,12 +4441,21 @@ class MainWindow(QMainWindow):
                 self.twitch_chat_input.record_sent(authored_text)
                 self.ui.twitchSendEdit.clear()
             return
-        if self.twitch_service.send_message(
-            rendered_text,
-            as_bot=False,
-        ):
-            self.twitch_chat_input.record_sent(authored_text)
-            self.ui.twitchSendEdit.clear()
+        self.twitch_manual_chat.submit(
+            authored_text, rendered_text, defer=bool(self._slash_action_workers),
+        )
+
+    @Slot(bool)
+    def _update_manual_chat_button(self, busy: bool) -> None:
+        self.ui.twitchSendButton.setEnabled(
+            not busy and not self._shutting_down
+            and self.twitch_service.state is TwitchConnectionState.CONNECTED
+        )
+
+    @Slot(str)
+    def _report_manual_chat_error(self, message: str) -> None:
+        Logger.error(message, source="TWITCH")
+        self.handle_twitch_error(message)
 
     def _known_twitch_chat_users(self) -> Iterator[TwitchUserSuggestion]:
         for record in self.chatter_history.records.values():
@@ -4487,6 +4504,8 @@ class MainWindow(QMainWindow):
         self._slash_action_workers.discard(worker)
         if self._shutting_down:
             return
+        if not self._slash_action_workers:
+            self.twitch_manual_chat.start_pending()
         if success:
             target = (
                 f" for @{user_reference}"
@@ -4593,7 +4612,7 @@ class MainWindow(QMainWindow):
         self.ui.simulateTwitchMessageButton.setEnabled(connected)
         self.ui.sendTwitchEventButton.setEnabled(connected)
         self.ui.twitchSendEdit.setEnabled(connected)
-        self.ui.twitchSendButton.setEnabled(connected)
+        self.ui.twitchSendButton.setEnabled(connected and not self.twitch_manual_chat.busy)
         self.ui.twitchListenerUrlLabel.setText(
             self.twitch_service.listener_url
             if state
@@ -9366,6 +9385,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._shutting_down = True
+        self.twitch_manual_chat.shutdown()
         self.ads_service.set_channel_live(False)
         self.custom_event_dispatcher.stop()
         self.system_trigger_runtime.stop()

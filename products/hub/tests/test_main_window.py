@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QRect,
     QSize,
     QThread,
+    QTimer,
     Qt,
 )
 from PySide6.QtGui import QContextMenuEvent
@@ -5251,18 +5252,18 @@ class MainWindowTests(unittest.TestCase):
         self.window.twitch_auth.sign_in.assert_called_once_with()
 
     def test_twitch_send_controls_follow_connection_and_clear_on_success(self) -> None:
+        service, broadcaster = self._mock_manual_chat()
         self.window.handle_twitch_status_changed(
             TwitchConnectionState.CONNECTED,
             "channel",
         )
-        self.window.twitch_service.send_message = Mock(return_value=True)
         self.window.ui.twitchSendEdit.setText("Hello Twitch")
 
         self.window.ui.twitchSendButton.click()
+        self._wait_for_manual_chat()
 
-        self.window.twitch_service.send_message.assert_called_once_with(
-            "Hello Twitch",
-            as_bot=False,
+        service.helix.send_chat_message.assert_called_once_with(
+            "42", "42", "Hello Twitch", broadcaster,
         )
         self.assertEqual(self.window.ui.twitchSendEdit.text(), "")
         self.assertEqual(
@@ -5285,7 +5286,7 @@ class MainWindowTests(unittest.TestCase):
         store.add("hydrate", aliases=["water"])
         external = store.save_external_command("fish", "Third-party fishing")
         store.save_external_command("hidden", enabled=False)
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        service, broadcaster = self._mock_manual_chat()
         self.window.automation_service.publish_trigger = Mock()
         self.window.show_live()
         self.window.show()
@@ -5320,10 +5321,12 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(completer.popup.currentItem().toolTip(), "Third-party fishing")
         QTest.keyClick(edit, Qt.Key.Key_Return)
         self.assertEqual(edit.text(), "!fish ")
-        self.window.twitch_service.send_message.assert_not_called()
+        self.assertFalse(self.window.twitch_manual_chat.busy)
+        service.helix.send_chat_message.assert_not_called()
         self.window.automation_service.publish_trigger.assert_not_called()
         QTest.keyClick(edit, Qt.Key.Key_Return)
-        self.window.twitch_service.send_message.assert_called_once_with("!fish ", as_bot=False)
+        self._wait_for_manual_chat()
+        service.helix.send_chat_message.assert_called_once_with("42", "42", "!fish", broadcaster)
         self.window.automation_service.publish_trigger.assert_not_called()
 
         self.window.chatter_history.records["viewer-1"] = ChatterRecord(
@@ -5336,7 +5339,8 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(completer.popup.currentItem().text(), "@actual_login — DisplayName")
         QTest.keyClick(edit, Qt.Key.Key_Tab)
         self.assertEqual(edit.text(), "Hi @actual_login, welcome")
-        self.window.twitch_service.send_message.assert_called_once()
+        self.assertFalse(self.window.twitch_manual_chat.busy)
+        service.helix.send_chat_message.assert_called_once()
 
     def test_twitch_chat_highlights_broadcaster_mentions_only_when_enabled(self) -> None:
         window = self.window
@@ -5366,8 +5370,53 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn("color:#123456", html)
         self.assertIn("href='https://example.test/link'", html)
 
+    def _mock_manual_chat(self):
+        service = self.window.twitch_service
+        service.auth = self.window.twitch_auth
+        broadcaster = TwitchToken("fixture", "fixture-refresh", 9999999999, [], "42")
+        service.auth.token = broadcaster
+        service.bot_auth.token = TwitchToken("bot", "bot-refresh", 9999999999, [], "43")
+        service.broadcaster_user_id = "42"
+        service.channel = "channel"
+        service.state = TwitchConnectionState.CONNECTED
+        service.helix.send_chat_message = Mock(return_value="sent-message")
+        return service, broadcaster
+
+    def _wait_for_manual_chat(self) -> None:
+        deadline = monotonic() + 3
+        while self.window.twitch_manual_chat.busy and monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertFalse(self.window.twitch_manual_chat.busy)
+
+    def test_manual_chat_helix_wait_does_not_block_qt(self) -> None:
+        service, _token = self._mock_manual_chat()
+        entered, release, finished = Event(), Event(), Event()
+        gui_marker = []
+
+        def held_helix(*_args):
+            entered.set()
+            try:
+                if not release.wait(3):
+                    raise TimeoutError("test gate elapsed")
+                return "sent-message"
+            finally:
+                finished.set()
+
+        service.helix.send_chat_message.side_effect = held_helix
+        self.window.ui.twitchSendEdit.setText("Slow message")
+        try:
+            QTimer.singleShot(0, lambda: gui_marker.append(not finished.is_set()))
+            self.window.send_twitch_message()
+            self.assertTrue(entered.wait(0.5))
+            self.application.processEvents()
+            self.assertEqual(gui_marker, [True])
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+        self._wait_for_manual_chat()
+
     def test_twitch_chat_renders_variables_only_for_outbound_message(self) -> None:
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        service, broadcaster = self._mock_manual_chat()
         self.window.variable_registry.render = Mock(
             return_value="Live for 01:23:45"
         )
@@ -5375,28 +5424,32 @@ class MainWindowTests(unittest.TestCase):
         self.window.ui.twitchSendEdit.setText(authored)
 
         self.window.send_twitch_message()
+        self._wait_for_manual_chat()
 
         self.window.variable_registry.render.assert_called_once_with(authored, {})
-        self.window.twitch_service.send_message.assert_called_once_with(
-            "Live for 01:23:45",
-            as_bot=False,
+        service.helix.send_chat_message.assert_called_once_with(
+            "42", "42", "Live for 01:23:45", broadcaster,
         )
         self.assertEqual(tuple(self.window.twitch_chat_input.history), (authored,))
         self.assertEqual(self.window.ui.twitchSendEdit.text(), "")
 
     def test_twitch_chat_send_failure_preserves_authored_variable_text(self) -> None:
-        self.window.twitch_service.send_message = Mock(return_value=False)
+        service, _token = self._mock_manual_chat()
+        service.helix.send_chat_message.side_effect = TimeoutError("mocked timeout")
         self.window.variable_registry.render = Mock(return_value="Live for now")
         authored = "Live for {hub.uptime}"
         self.window.ui.twitchSendEdit.setText(authored)
 
         self.window.send_twitch_message()
+        self._wait_for_manual_chat()
 
         self.assertEqual(self.window.ui.twitchSendEdit.text(), authored)
         self.assertEqual(tuple(self.window.twitch_chat_input.history), ())
+        self.assertIn("Could not send Twitch message: mocked timeout", self.window.ui.twitchErrorLabel.text())
+        self.assertEqual(service.helix.send_chat_message.call_count, 1)
 
     def test_twitch_chat_me_and_bang_messages_keep_normal_send_path(self) -> None:
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        service, broadcaster = self._mock_manual_chat()
         self.window.variable_registry.render = Mock(
             side_effect=("/me live for 01:23:45", "!uptime 01:23:45")
         )
@@ -5404,17 +5457,174 @@ class MainWindowTests(unittest.TestCase):
 
         self.window.ui.twitchSendEdit.setText("/me live for {hub.uptime}")
         self.window.send_twitch_message()
+        self._wait_for_manual_chat()
         self.window.ui.twitchSendEdit.setText("!uptime {hub.uptime}")
         self.window.send_twitch_message()
+        self._wait_for_manual_chat()
 
         self.assertEqual(
-            self.window.twitch_service.send_message.call_args_list,
+            service.helix.send_chat_message.call_args_list,
             [
-                unittest.mock.call("/me live for 01:23:45", as_bot=False),
-                unittest.mock.call("!uptime 01:23:45", as_bot=False),
+                unittest.mock.call("42", "42", "/me live for 01:23:45", broadcaster),
+                unittest.mock.call("42", "42", "!uptime 01:23:45", broadcaster),
             ],
         )
         self.window._start_twitch_slash_action.assert_not_called()
+
+    def test_manual_chat_rapid_activation_does_not_duplicate_or_clear_newer_draft(self) -> None:
+        service, _token = self._mock_manual_chat()
+        self.window.handle_twitch_status_changed(TwitchConnectionState.CONNECTED, "channel")
+        entered, release = Event(), Event()
+
+        def held_first(_channel, _sender, text, _token):
+            if text == "first":
+                entered.set()
+                if not release.wait(3):
+                    raise TimeoutError("test gate elapsed")
+            return "sent"
+
+        service.helix.send_chat_message.side_effect = held_first
+        edit = self.window.ui.twitchSendEdit
+        edit.setText("first")
+        try:
+            self.window.send_twitch_message()
+            self.assertTrue(entered.wait(1))
+            self.assertFalse(self.window.ui.twitchSendButton.isEnabled())
+            self.assertTrue(edit.isEnabled())
+            edit.returnPressed.emit()
+            edit.setText("second")
+            edit.returnPressed.emit()
+            self.assertEqual(service.helix.send_chat_message.call_count, 1)
+        finally:
+            release.set()
+        self._wait_for_manual_chat()
+        self.assertEqual(edit.text(), "second")
+        self.assertTrue(self.window.ui.twitchSendButton.isEnabled())
+        self.window.send_twitch_message()
+        self._wait_for_manual_chat()
+        self.assertEqual([call.args[2] for call in service.helix.send_chat_message.call_args_list], ["first", "second"])
+        self.assertEqual(tuple(self.window.twitch_chat_input.history), ("first", "second"))
+
+    def test_manual_chat_follows_earlier_slash_action(self) -> None:
+        service, _token = self._mock_manual_chat()
+        self.window.slash_action_thread_pool.start = Mock()
+        edit = self.window.ui.twitchSendEdit
+        edit.setText("/clear")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.window.send_twitch_message()
+        slash = self.window.slash_action_thread_pool.start.call_args.args[0]
+        edit.setText("after slash")
+        self.window.send_twitch_message()
+        service.helix.send_chat_message.assert_not_called()
+        self.assertTrue(self.window.twitch_manual_chat.busy)
+
+        self.window._finish_twitch_slash_action(slash, slash.request, True, "", "")
+        self._wait_for_manual_chat()
+        self.assertEqual(service.helix.send_chat_message.call_args.args[2], "after slash")
+        self.assertEqual(tuple(self.window.twitch_chat_input.history), ("/clear", "after slash"))
+
+    def test_manual_chat_ignores_late_results_after_account_change_or_reconnect(self) -> None:
+        for transition in ("account", "reconnect"):
+            with self.subTest(transition=transition):
+                service, _token = self._mock_manual_chat()
+                entered, release = Event(), Event()
+
+                def held_send(*_args):
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError("test gate elapsed")
+                    if transition == "account":
+                        raise ValueError("stale error")
+                    return "sent"
+
+                service.helix.send_chat_message.side_effect = held_send
+                edit = self.window.ui.twitchSendEdit
+                edit.setText("old draft")
+                try:
+                    self.window.send_twitch_message()
+                    self.assertTrue(entered.wait(1))
+                    if transition == "account":
+                        service.auth.token = TwitchToken("new", "new-refresh", 9999999999, [], "99")
+                    else:
+                        service._set_state(TwitchConnectionState.DISCONNECTED)
+                        service._set_state(TwitchConnectionState.CONNECTED)
+                    edit.setText("new draft")
+                    self.window.ui.twitchErrorLabel.setText("current status")
+                finally:
+                    release.set()
+                self._wait_for_manual_chat()
+                self.assertEqual(edit.text(), "new draft")
+                self.assertEqual(self.window.ui.twitchErrorLabel.text(), "current status")
+                self.assertEqual(tuple(self.window.twitch_chat_input.history), ())
+                self.assertEqual(service.helix.send_chat_message.call_count, 1)
+
+    def test_manual_chat_cannot_start_deferred_send_after_disconnect(self) -> None:
+        service, _token = self._mock_manual_chat()
+        pending_slash = Mock()
+        self.window._slash_action_workers.add(pending_slash)
+        edit = self.window.ui.twitchSendEdit
+        edit.setText("unsent")
+        self.window.send_twitch_message()
+        service._set_state(TwitchConnectionState.DISCONNECTED)
+        self.window._slash_action_workers.clear()
+        self.window.twitch_manual_chat.start_pending()
+        self._wait_for_manual_chat()
+        service.helix.send_chat_message.assert_not_called()
+        self.assertEqual(edit.text(), "unsent")
+
+    def test_deferred_manual_chat_uses_renewed_token_for_same_sender(self) -> None:
+        service, _token = self._mock_manual_chat()
+        pending_slash = Mock()
+        self.window._slash_action_workers.add(pending_slash)
+        self.window.ui.twitchSendEdit.setText("same sender")
+        self.window.send_twitch_message()
+        renewed = TwitchToken("renewed", "rotated", 9999999999, [], "42")
+        service.auth.token = renewed
+        self.window._slash_action_workers.clear()
+        self.window.twitch_manual_chat.start_pending()
+        self._wait_for_manual_chat()
+        service.helix.send_chat_message.assert_called_once_with("42", "42", "same sender", renewed)
+
+    def test_manual_chat_shutdown_cancels_send_deferred_behind_slash(self) -> None:
+        service, _token = self._mock_manual_chat()
+        self.window._slash_action_workers.add(Mock())
+        edit = self.window.ui.twitchSendEdit
+        edit.setText("not started")
+        self.window.send_twitch_message()
+        sender = self.window.twitch_manual_chat
+        self.assertTrue(sender.busy)
+        self.window.close()
+        sender.start_pending()
+        self.assertFalse(sender.busy)
+        service.helix.send_chat_message.assert_not_called()
+
+    def test_manual_chat_shutdown_does_not_wait_for_helix_or_deliver_to_destroyed_composer(self) -> None:
+        service, _token = self._mock_manual_chat()
+        entered, release, returned = Event(), Event(), Event()
+
+        def held_send(*_args):
+            entered.set()
+            try:
+                if not release.wait(5):
+                    raise TimeoutError("test gate elapsed")
+                return "sent"
+            finally:
+                returned.set()
+
+        service.helix.send_chat_message.side_effect = held_send
+        sender = self.window.twitch_manual_chat
+        self.window.ui.twitchSendEdit.setText("pending")
+        try:
+            self.window.send_twitch_message()
+            self.assertTrue(entered.wait(1))
+            self._dispose_window(self.window)
+            self.assertFalse(returned.is_set())
+            self.assertFalse(isValid(sender))
+        finally:
+            release.set()
+        self.assertTrue(returned.wait(1))
+        self.application.processEvents()
+        self.assertEqual(service.helix.send_chat_message.call_count, 1)
 
     def test_twitch_slash_action_receives_rendered_variables(self) -> None:
         self.window.variable_registry.render = Mock(
@@ -5433,12 +5643,13 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.ui.twitchSendEdit.text(), "")
 
     def test_unknown_slash_command_is_not_sent_as_raw_chat(self) -> None:
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        service, _token = self._mock_manual_chat()
         self.window.ui.twitchSendEdit.setText("/unsupported viewer")
 
         self.window.send_twitch_message()
 
-        self.window.twitch_service.send_message.assert_not_called()
+        self.assertFalse(self.window.twitch_manual_chat.busy)
+        service.helix.send_chat_message.assert_not_called()
         self.assertIn(
             "Unsupported Twitch slash command",
             self.window.ui.twitchErrorLabel.text(),
@@ -5449,7 +5660,7 @@ class MainWindowTests(unittest.TestCase):
         )
 
     def test_accepted_slash_action_clears_input_without_sending_raw_chat(self) -> None:
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        service, _token = self._mock_manual_chat()
         self.window._start_twitch_slash_action = Mock(return_value=True)
         self.window.ui.twitchSendEdit.setText("/ban viewer spam")
 
@@ -5458,7 +5669,8 @@ class MainWindowTests(unittest.TestCase):
         self.window._start_twitch_slash_action.assert_called_once_with(
             "/ban viewer spam"
         )
-        self.window.twitch_service.send_message.assert_not_called()
+        self.assertFalse(self.window.twitch_manual_chat.busy)
+        service.helix.send_chat_message.assert_not_called()
         self.assertEqual(self.window.ui.twitchSendEdit.text(), "")
 
     def test_slash_action_requires_confirmation_and_starts_worker(self) -> None:
