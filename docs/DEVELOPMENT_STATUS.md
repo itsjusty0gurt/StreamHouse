@@ -30,7 +30,8 @@
    preparation is limited to metadata, notes, focused validation, and packaging.
 8. **Next 0.4 step:** Twitch Automation Passes 2A and 2B are accepted and
    integrated. Pass 3 (Engagement) passed manual offline acceptance and is
-   integrated. Pass 4 (Stream Information) is awaiting manual acceptance.
+   integrated. Pass 4 (Stream Information) passed signed-out packaged
+   acceptance and is integrated under a one-time full-test-gate exception.
    Separately, tag and publish `v0.3.0-alpha` only
    after completing the release and upgrade checklist on the exact release commit.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
@@ -63,7 +64,7 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
-**Twitch Pass 4 — Stream Information; awaiting manual acceptance.** Core Live
+**Twitch Pass 4 — Stream Information; signed-out acceptance passed and merged into `develop`.** Core Live
 hosts the optional Twitch Stream Information dock through the existing module
 registry. Twitch owns the form and shares the existing channel API operations
 with Automation. Authoritative Helix reads underpin the published view;
@@ -81,9 +82,8 @@ skips, or native exits). All 10 changed Python files compiled and Git diff
 checks passed. Mocked coverage includes the exact PATCH fields, account
 replacement, stale reads and searches, EventSub reconciliation, local
 drafts, partial verification, and Qt teardown. All 39 Twitch tasks and 42
-trigger entries remain. No live Twitch writes were performed. Manual
-offline acceptance and authenticated verification remain pending; the
-historical native `0xC0000005` is unresolved and deferred.
+trigger entries remain. No live Twitch writes were performed. This run
+predates the final polish. The historical native `0xC0000005` remains open.
 
 The Pass 4 UI polish keeps the same draft, conflict, and write verification
 paths. The dock now has a compact published card, cover art with a fallback,
@@ -95,8 +95,8 @@ permissions or saved-data formats were added. See the Twitch guide for the
 signed-out acceptance checklist and its limits. The final polish gate passed
 273 focused tests and 16 subtests, then 1,980 tests and 518 subtests in one
 uninterrupted run (exit 0; no failures, errors, skips, or native exits).
-All six changed Python files compiled and Git diff checks passed. Packaged
-visual acceptance and authenticated Twitch verification remain pending.
+All six changed Python files compiled and Git diff checks passed. This gate
+does not cover the later Chat and small-window corrections.
 
 The follow-up visual polish replaces the dock's duplicate heading and routine
 status notices with compact bordered editor sections, and shows the selected
@@ -105,7 +105,7 @@ native tab stacking in Core Live without changing saved dock IDs or the
 default split layout. Narrow Twitch Chat docks place the message field above
 the Variable Picker and Send; wider docks keep the composer on one row.
 No Twitch service, authorization, draft reconciliation, or Automation behavior
-changed. Manual acceptance of this revision remains pending.
+changed.
 
 The final focused gate passed 225 tests and 33 subtests. The first complete run
 of the final code passed 1,983 tests and 518 subtests, but the unchanged
@@ -161,8 +161,7 @@ crash case. At the same two setup boundaries, both runs counted 95 then 101
 top-level widgets. The observed accumulation is not specific to the polish;
 the comparison does not measure crash frequency. No additional whole-suite
 run was used to chase the deferred crash. The full regression gate remains
-open, while the uncommitted snapshot is eligible for isolated manual
-acceptance. The diagnostic logs are retained under `.test-tmp`.
+open. The diagnostic logs are retained under `.test-tmp`.
 
 **2026-12-02 — Final Pass 4 acceptance correction.** The user reported the
 other manual checks passed, with excess vertical space above and below the
@@ -173,8 +172,8 @@ the original gap (203 pixels assigned to a 46-pixel composer) and now checks
 the bottom anchor, history growth, tab switching, and narrow/wide floating
 layouts without losing an unsent draft. The final isolated package uses the
 build-time Dashboard label `Version 0.4.0-alpha — Twitch Stream Information
-(Pass 4)`; release metadata remains `0.3.0-alpha`. The correction awaits
-manual confirmation before merge.
+(Pass 4)`; release metadata remains `0.3.0-alpha`. The follow-up packaged
+check found the small-window case documented below.
 The focused acceptance gate passed 316 tests and 53 subtests without a
 native exit. Changed Python files compiled and the Git diff check passed.
 No new full-suite run was used for this layout correction; the documented
@@ -201,6 +200,21 @@ it neither establishes the native root cause nor clears the full gate.
 The edited replay completed the same ordered prefix: 489 tests and 125
 subtests passed. This supports proceeding to isolated signed-out acceptance,
 not treating the interrupted full suite as a pass.
+
+**2026-12-02 — Pass 4 acceptance and integration.** Signed-out Windows
+acceptance passed on the isolated package built from
+`fd99b64e6e0ab62d9053a8a779441136bc826bba`. At 858 × 437, scrolling
+exposed the stacked Chat controls without tab overlap; tab switching,
+floating/redocking, Portrait mode, the Dashboard label, and clean shutdown
+were also verified. No Twitch writes were made. The user accepted that
+commit and explicitly authorized a one-time integration exception because
+untouched `0ee004e` reproduced the same native crash at the same teardown
+call. The feature was fast-forwarded into `develop`. The final full suite
+**did not pass**; the focused and ordered-prefix passes do not replace it.
+Track the unresolved native MainWindow teardown crash separately. Live
+broadcaster authorization, Helix read/search/artwork and writes with
+read-back, and EventSub delivery and reconciliation remain unverified.
+Final Twitch functional acceptance and OBS development review have not begun.
 
 **Twitch Pass 3 — Engagement UI and Activity Feed; offline accepted and merged into `develop`.**
 The Twitch workspace adds Polls, Predictions, and read-only Hype Train in
@@ -1170,9 +1184,9 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Complete packaged offline acceptance for Twitch Stream Information (Pass 4).
-   Authenticated live verification remains separate. The final Twitch feature
-   freeze and OBS review are not part of this pass.
+1. Track native Qt teardown instability separately. Authenticated Twitch
+   verification remains outstanding; final Twitch functional acceptance,
+   feature freeze, and OBS review were not started during Pass 4 integration.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those

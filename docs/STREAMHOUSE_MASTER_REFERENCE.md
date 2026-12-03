@@ -275,10 +275,14 @@ contextual Variables), and the current stabilization corrections are complete.
    projects lifecycle events (not routine progress) into Activity Feed.
    Manual offline acceptance passed; authenticated Twitch behavior remains
    unverified.
-4. **Twitch Pass 4 — Stream Information (implemented, awaiting acceptance):**
+4. **Twitch Pass 4 — Stream Information (signed-out accepted and merged):**
    a Core Live panel for title, category, tags, language and content classification
    using platform contributions designed to admit YouTube and Kick later.
    This is live information, separate from persistent Channel Information.
+   The user authorized integration despite an interrupted full regression run
+   after the same native teardown crash reproduced on the untouched baseline.
+   The full regression gate did not pass; authenticated Twitch verification
+   and native crash stabilization remain separate.
 5. **Final Twitch functional acceptance:** verify the completed module, fix
    demonstrated defects, document limits, then freeze Twitch features for 0.4.
 6. **OBS development review:** begins only after Twitch completion.

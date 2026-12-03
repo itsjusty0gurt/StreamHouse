@@ -792,7 +792,9 @@ between the check and the patch. Hub reads the result back and reports
 verified and unverified fields separately. Check Twitch before retrying an
 uncertain result; Hub does not automatically retry the write.
 
-**Offline acceptance (pending):** in a fresh PowerShell session set
+**Offline acceptance passed** on the packaged build from `fd99b64`, including
+Chat tab switching, floating/redocking, and access to the stacked composer
+at 858 × 437. To repeat the check, in a fresh PowerShell session set
 `$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass4-" + [guid]::NewGuid())`,
 then open the isolated build from the same session. Stay signed out. Open
 the Live panel and check the disconnected message, compact sections, and
@@ -807,8 +809,11 @@ saved Channel Information page still opens separately.
 Signed-out testing cannot populate the published card or editor. Mocked tests cover the artwork
 fallback, populated drafts, dropdown placement, Enter/Escape and outside
 clicks, title limits, tag cards, stale responses, and write outcomes.
-Authenticating, live Helix search and artwork delivery, EventSub behavior,
-and real writes are separate verification.
+Authenticated broadcaster access, live Helix reads and category search,
+artwork delivery, EventSub reconciliation, and writes with read-back remain
+unverified. Pass 4 was integrated under a one-time exception for a native
+test crash reproduced on the prior baseline; the final full suite did not
+pass. See [Development Status](../DEVELOPMENT_STATUS.md).
 
 ### Stream overview
 
