@@ -1247,15 +1247,23 @@ The polling loop follows RFC 8628:
 - `expired_token`: fail immediately;
 - any other HTTP 400 reason: stop and surface it.
 
-`products/hub/twitch/token_store.py` encrypts tokens with Windows DPAPI. Signing out is the
-only normal operation that deletes credentials. API 401 recovery refreshes with
+`products/hub/twitch/token_store.py` encrypts tokens with Windows DPAPI. Explicit
+sign-out is the only credential deletion path in the auth service. Restore,
+periodic maintenance, and API 401 recovery distinguish temporary or indeterminate
+failures from confirmed rejection. The existing timer retries suspended
+validation without publishing an unvalidated token. If a known identity's
+refresh grant rotates but subsequent validation is interrupted, the replacement
+can be checkpointed in the protected file and is still validated on restore.
+Generation and identity checks serialize credential publication with sign-out
+and account replacement. API 401 recovery refreshes with
 a cooldown against refresh loops. Outgoing chat sent through a configured bot
 identity has a token-specific recovery boundary: the first HTTP 401 performs one
 serialized bot-token refresh and retries that message once with the same bot
 identity. Concurrent rejections of the same token share the refreshed
-credential. A failed refresh or second 401 invalidates only the rejected bot
-credential and moves bot authentication to its attention-required state; it
-does not alter broadcaster authentication or rebuild healthy transports.
+credential. Temporary failures suspend a rejected bot token until maintenance
+can validate it or renew it; a confirmed rejection or second 401 requires
+reauthorization. Neither path deletes the bot's saved credentials or changes
+the broadcaster's credentials.
 
 ### Live transport
 

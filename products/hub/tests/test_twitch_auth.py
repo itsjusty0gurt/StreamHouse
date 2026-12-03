@@ -4,11 +4,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, call, patch
 
 from products.hub.config.twitch import TWITCH_SCOPES
-from products.hub.twitch.auth import TwitchAuthService, TwitchAuthState, TwitchToken
+from products.hub.twitch.auth import TwitchAuthClient, TwitchAuthService, TwitchAuthState, TwitchToken
 from products.hub.twitch.token_store import TwitchTokenStore
 from products.hub.core.secret_store import SecretStore
 from products.hub.core.events import Events
@@ -139,15 +139,15 @@ class TwitchAuthServiceTests(unittest.TestCase):
         store.save.assert_called_once_with(token)
         store.clear.assert_not_called()
 
-    def test_unreadable_saved_token_is_cleared_without_crashing(self) -> None:
+    def test_unreadable_saved_token_is_retained_without_crashing(self) -> None:
         store = Mock()
         store.load.side_effect = OSError("unreadable")
         service = TwitchAuthService(client=Mock(), store=store)
 
         service.restore()
 
-        store.clear.assert_called_once_with()
-        self.assertIs(service.state, TwitchAuthState.SIGNED_OUT)
+        store.clear.assert_not_called()
+        self.assertIs(service.state, TwitchAuthState.ERROR)
 
     def test_unauthorized_recovery_refreshes_and_saves_token(self) -> None:
         old_token = TwitchToken("old", "refresh", 999, [])
@@ -201,7 +201,7 @@ class TwitchAuthServiceTests(unittest.TestCase):
         self.assertIsNone(service.token)
         self.assertIs(service.state, TwitchAuthState.ERROR)
         store.save.assert_not_called()
-        store.clear.assert_called_once_with()
+        store.clear.assert_not_called()
 
     def test_maintenance_validation_is_not_an_auth_state_transition(self) -> None:
         token = TwitchToken(
@@ -322,11 +322,181 @@ class TwitchAuthServiceTests(unittest.TestCase):
         with patch.object(Events, "emit") as emit:
             service._maintain_token(token)
 
-        self.assertIs(service.state, TwitchAuthState.ERROR)
+        self.assertIs(service.state, TwitchAuthState.UNAVAILABLE)
         self.assertEqual(
             emit.call_args.kwargs["detail"],
-            "Twitch authentication requires attention.",
+            "Twitch sign-in is temporarily unavailable. Hub will retry automatically.",
         )
+        service.store.clear.assert_not_called()
+
+    @staticmethod
+    def _run_now(function, *args):
+        function(*args)
+        return True
+
+    def test_startup_retries_transient_validation_without_deleting_saved_token(self) -> None:
+        for error in (
+            URLError("offline"),
+            TimeoutError(),
+            HTTPError(None, 503, "Unavailable", {}, None),
+            HTTPError(None, 429, "Rate limited", {}, None),
+            KeyError("missing response field"),
+        ):
+            with self.subTest(error=type(error).__name__, status=getattr(error, "code", None)):
+                token = TwitchToken("fixture-access", "fixture-refresh", 9_999_999_999, [])
+                client, store = Mock(), Mock()
+                client.validate.side_effect = [error, token]
+                store.load.return_value = token
+                service = TwitchAuthService(client=client, store=store)
+                service._run_async = self._run_now
+
+                service.restore()
+                self.assertIs(service.state, TwitchAuthState.UNAVAILABLE)
+                self.assertIsNone(service.token)
+                store.save.assert_not_called()
+                store.clear.assert_not_called()
+
+                service.maintain()
+                self.assertIs(service.state, TwitchAuthState.SIGNED_IN)
+                self.assertIs(service.token, token)
+                store.save.assert_called_once_with(token)
+                store.clear.assert_not_called()
+
+    def test_temporary_maintenance_failure_keeps_valid_session_and_retries(self) -> None:
+        token = TwitchToken("fixture-access", "fixture-refresh", 9_999_999_999, [])
+        client, store = Mock(), Mock()
+        client.validate.side_effect = [HTTPError(None, 502, "Bad gateway", {}, None), token]
+        service = TwitchAuthService(client=client, store=store)
+        service.token, service.state = token, TwitchAuthState.SIGNED_IN
+        service._run_async = self._run_now
+
+        service.maintain()
+        self.assertIs(service.state, TwitchAuthState.SIGNED_IN)
+        self.assertIs(service.token, token)
+        store.save.assert_not_called()
+
+        service.maintain()
+        store.save.assert_called_once_with(token)
+        store.clear.assert_not_called()
+
+    def test_refresh_rotation_survives_validation_outage_and_restart(self) -> None:
+        old = TwitchToken("old", "old-refresh", 1, [], user_id="42")
+        rotated = TwitchToken("new", "new-refresh", 9_999_999_999, [], user_id="42")
+        with tempfile.TemporaryDirectory() as directory:
+            store = TwitchTokenStore(Path(directory) / "token.dat")
+            store.save(old)
+            client = Mock()
+            client.validate.side_effect = [
+                HTTPError(None, 401, "Expired", {}, None),
+                HTTPError(None, 503, "Unavailable", {}, None),
+            ]
+            client.refresh.return_value = rotated
+            service = TwitchAuthService(client=client, store=store)
+            service._run_async = self._run_now
+            service.restore()
+
+            self.assertIs(service.state, TwitchAuthState.UNAVAILABLE)
+            self.assertIsNone(service.token)
+            self.assertEqual(store.load(), rotated)
+
+            recovered_client = Mock()
+            recovered_client.validate.side_effect = lambda token: token
+            restarted = TwitchAuthService(client=recovered_client, store=store)
+            restarted._run_async = self._run_now
+            restarted.restore()
+            self.assertIs(restarted.state, TwitchAuthState.SIGNED_IN)
+            self.assertEqual(restarted.token, rotated)
+            recovered_client.refresh.assert_not_called()
+
+    def test_confirmed_refresh_rejection_is_not_transient_and_does_not_delete(self) -> None:
+        for body, state in (
+            ("Invalid refresh token", TwitchAuthState.ERROR),
+            ("Unexpected upstream response", TwitchAuthState.UNAVAILABLE),
+        ):
+            with self.subTest(body=body):
+                token = TwitchToken("fixture-access", "fixture-refresh", 1, [])
+                store, client = Mock(), TwitchAuthClient()
+                service = TwitchAuthService(client=client, store=store)
+                service.token, service.state = token, TwitchAuthState.SIGNED_IN
+                with patch.object(client, "_request_json", side_effect=self._device_error(body)):
+                    service._maintain_token(token)
+                self.assertIs(service.state, state)
+                self.assertIsNone(service.token)
+                store.save.assert_not_called()
+                store.clear.assert_not_called()
+
+    def test_rejected_active_token_is_suspended_on_transient_renewal_failure(self) -> None:
+        token = TwitchToken("fixture-access", "fixture-refresh", 9_999_999_999, [])
+        renewed = TwitchToken("new", "new-refresh", 9_999_999_999, [])
+        client, store = Mock(), Mock()
+        client.validate.side_effect = [
+            HTTPError(None, 401, "Invalid access token", {}, None),
+            HTTPError(None, 401, "Invalid access token", {}, None),
+            renewed,
+        ]
+        client.refresh.side_effect = [TimeoutError(), renewed]
+        service = TwitchAuthService(client=client, store=store)
+        service.token, service.state = token, TwitchAuthState.SIGNED_IN
+        service._run_async = self._run_now
+
+        service.maintain()
+        self.assertIs(service.state, TwitchAuthState.UNAVAILABLE)
+        self.assertIsNone(service.token)
+        service.maintain()
+        self.assertIs(service.token, renewed)
+        self.assertIs(service.state, TwitchAuthState.SIGNED_IN)
+        store.save.assert_called_once_with(renewed)
+        store.clear.assert_not_called()
+
+    def test_late_startup_failure_after_sign_out_cannot_queue_recovery(self) -> None:
+        token = TwitchToken("fixture-access", "fixture-refresh", 9_999_999_999, [])
+        client, store = Mock(), Mock()
+        service = TwitchAuthService(client=client, store=store)
+        service._run_async = self._run_now
+        store.load.return_value = token
+
+        def sign_out_then_fail(_token):
+            service.sign_out()
+            raise TimeoutError()
+
+        client.validate.side_effect = sign_out_then_fail
+        service.restore()
+        service.maintain()
+        self.assertIs(service.state, TwitchAuthState.SIGNED_OUT)
+        self.assertIsNone(service.token)
+        store.clear.assert_called_once_with()
+        store.save.assert_not_called()
+        client.validate.assert_called_once_with(token)
+
+    def test_late_maintenance_results_do_not_touch_replacement_or_other_account(self) -> None:
+        original = TwitchToken("old", "old-refresh", 1, [], user_id="42")
+        replacement = TwitchToken("replacement", "other-grant", 9_999_999_999, [], user_id="43")
+        late = TwitchToken("late", "old-grant", 9_999_999_999, [], user_id="42")
+        for result in (late, TimeoutError(), HTTPError(None, 401, "Revoked", {}, None)):
+            with self.subTest(result_type=type(result).__name__):
+                main_client, main_store, bot_store = Mock(), Mock(), Mock()
+                main = TwitchAuthService(client=main_client, store=main_store)
+                bot = TwitchAuthService(client=Mock(), store=bot_store, account_label="Bot")
+                main.token, main.state = original, TwitchAuthState.SIGNED_IN
+                bot.token, bot.state = late, TwitchAuthState.SIGNED_IN
+
+                def replace_then_complete(_token):
+                    main.sign_out()
+                    main.token, main.state = replacement, TwitchAuthState.SIGNED_IN
+                    main_store.save(replacement)
+                    if isinstance(result, Exception):
+                        raise result
+                    return result
+
+                main_client.refresh.side_effect = replace_then_complete
+                main_client.validate.return_value = late
+                main._maintain_token(original)
+                self.assertIs(main.token, replacement)
+                self.assertIs(main.state, TwitchAuthState.SIGNED_IN)
+                main_store.save.assert_called_once_with(replacement)
+                main_store.clear.assert_called_once_with()
+                self.assertIs(bot.token, late)
+                self.assertEqual(bot_store.mock_calls, [])
 
     def test_sign_out_during_refresh_cannot_restore_stale_credentials(self) -> None:
         old = TwitchToken("old", "refresh", 1, [], login="channel")

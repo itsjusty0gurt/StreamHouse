@@ -117,6 +117,40 @@ resolution, or clear the separate credential-retention branch's gate. If
 the native fault recurs, capture a process-scoped native stack at the fault
 instead of repeatedly retrying the suite.
 
+**2026-12-03 — Twitch credential retention integrated; signed-out
+packaged acceptance passed.**
+Startup validation, periodic maintenance, and API 401 recovery no longer
+delete protected credentials on network, API, or ambiguous failures.
+Hub keeps a still-valid session where it can; it suspends unvalidated or
+explicitly rejected tokens and retries temporary failures with the existing
+maintenance timer. Confirmed rejection requires reauthorization but retains
+the encrypted file. Successful refresh rotation is saved for the same
+identity; if validation is temporarily interrupted, a known identity's
+rotated grant can be saved without activating it. Explicit sign-out clears
+only its own store, and stale workers cannot save after sign-out or identity
+replacement. No scopes, schedules, or token-file formats changed.
+Injected failures, Windows DPAPI restart recovery, Account presentation,
+and existing Twitch transport paths passed focused validation (131 tests,
+43 subtests); the separate MainWindow auth slice passed six tests and five
+subtests. Compilation and diff checks passed. The feature-only uninterrupted
+run did not pass: Windows raised an access violation in MainWindow setup while
+constructing the Raid page's `QNetworkAccessManager`, a site that also
+failed on an earlier untouched baseline. The matching site does not establish
+the cause of that run. The isolated Windows build from
+`dfbd6baeda043bfba25af104ad36688d7e93d27a` passed signed-out acceptance:
+the Dashboard build identifier and both disconnected Account cards matched
+before and after restart with the same disposable profile, and both sessions
+shut down cleanly. Authenticated Twitch validation remains outstanding;
+no live Twitch test or intentional production disconnect was performed.
+
+The combined integration with the accepted Qt ownership and teardown fixes
+at `f6acb3f4bd64e32c36c717f4837bd3cfc07bd509` passed the full suite
+uninterrupted: **2,001 tests and 539 subtests**, exit 0, with no failures,
+errors, skips, or native exits. Python compilation and `git diff --check`
+passed. No prior regression-gate exception was applied. The run is recorded
+in `.test-tmp/credential-retention-combined-regression.log`. The historical
+`0xC0000005` root cause remains unconfirmed.
+
 **Twitch Pass 4 — Stream Information; signed-out acceptance passed and merged into `develop`.** Core Live
 hosts the optional Twitch Stream Information dock through the existing module
 registry. Twitch owns the form and shares the existing channel API operations

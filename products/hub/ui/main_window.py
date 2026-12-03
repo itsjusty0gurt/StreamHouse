@@ -4242,7 +4242,9 @@ class MainWindow(QMainWindow):
         signed_in = state is TwitchAuthState.SIGNED_IN
         waiting = state is TwitchAuthState.WAITING
         token_user_id = getattr(self.twitch_auth.token, "user_id", "")
-        if state in {TwitchAuthState.SIGNED_OUT, TwitchAuthState.ERROR}:
+        if state in {
+            TwitchAuthState.SIGNED_OUT, TwitchAuthState.ERROR, TwitchAuthState.UNAVAILABLE,
+        }:
             # Loss of transport or auth is not evidence that an ad write
             # failed. Keep unresolved writes and cooldown for this broadcaster.
             self._apply_stream_live_state(None)
@@ -4309,7 +4311,7 @@ class MainWindow(QMainWindow):
         ):
             self.permission_upgrade_started = True
             QTimer.singleShot(100, self, self.twitch_auth.sign_in)
-        self.ui.twitchSignOutButton.setEnabled(signed_in or waiting)
+        self.ui.twitchSignOutButton.setEnabled(state is not TwitchAuthState.SIGNED_OUT)
         self.twitch_account_page.set_main_auth_state(
             state,
             detail,
@@ -4325,6 +4327,11 @@ class MainWindow(QMainWindow):
         self.twitch_module.update_stream_information_session()
         if state is TwitchAuthState.ERROR:
             self.handle_twitch_error(f"Twitch sign-in failed: {detail}")
+        elif state is TwitchAuthState.UNAVAILABLE:
+            self.twitch_status_bar_label.setText("Twitch: Temporarily unavailable")
+            self._apply_ad_schedule(None)
+            self._update_ad_control_state()
+            self.ui.twitchSendEdit.setPlaceholderText("Waiting for Twitch to reconnect")
         elif state is TwitchAuthState.SIGNED_OUT:
             self.permission_upgrade_started = False
             self.twitch_status_bar_label.setText("Twitch: Signed out")
@@ -6264,6 +6271,8 @@ class MainWindow(QMainWindow):
             return (
                 "Twitch authentication expired. Reconnect Twitch to use chat."
             )
+        if auth_state is TwitchAuthState.UNAVAILABLE:
+            return "Twitch sign-in is temporarily unavailable. Hub will retry automatically."
         if state is TwitchConnectionState.CONNECTED:
             return "Welcome to your channel's chat."
         if auth_state is TwitchAuthState.WAITING:
@@ -8801,6 +8810,8 @@ class MainWindow(QMainWindow):
             return "Authorizing"
         if state is TwitchAuthState.ERROR:
             return "Needs Authorization"
+        if state is TwitchAuthState.UNAVAILABLE:
+            return "Unavailable"
         return "Disconnected"
 
     @Slot()

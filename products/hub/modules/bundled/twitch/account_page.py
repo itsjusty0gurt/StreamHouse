@@ -383,6 +383,8 @@ class TwitchAccountPage(QWidget):
 
         if presentation.state is TwitchAuthState.ERROR:
             status = "Needs Reauthorization"
+        elif presentation.state is TwitchAuthState.UNAVAILABLE:
+            status = "Temporarily Unavailable"
         elif waiting:
             status = "Reconnecting"
         elif not signed_in:
@@ -422,7 +424,7 @@ class TwitchAccountPage(QWidget):
         card.disconnect_button.setText(
             "Disconnect Bot" if account == "bot" else "Disconnect / Sign Out"
         )
-        card.disconnect_button.setEnabled(signed_in or waiting)
+        card.disconnect_button.setEnabled(presentation.state is not TwitchAuthState.SIGNED_OUT)
         self._render_health(account)
 
     def _render_health(self, account: str) -> None:
@@ -436,6 +438,8 @@ class TwitchAccountPage(QWidget):
             auth_status = "Connecting"
         elif presentation.state is TwitchAuthState.ERROR:
             auth_status = "Error"
+        elif presentation.state is TwitchAuthState.UNAVAILABLE:
+            auth_status = "Unavailable"
         elif signed_in and not presentation.missing_scopes:
             auth_status = "Connected"
         elif signed_in:
