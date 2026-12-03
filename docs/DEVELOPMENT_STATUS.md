@@ -64,7 +64,8 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
-**Twitch Chat Send responsiveness — stabilization, awaiting acceptance.**
+**2026-12-03 — Twitch Chat Send responsiveness integrated; signed-out
+packaged acceptance passed.**
 The manual broadcaster composer called the blocking Helix send directly
 from the GUI slot. With an injected delayed response, a pending Qt timer
 could not run until that call returned. The current composer submits one
@@ -84,8 +85,18 @@ the synchronous wrapper. The fixtures were updated to assert the same
 behavior at the Helix boundary, without production changes between runs.
 The final uninterrupted gate passed **2,009 tests and 541 subtests**,
 exit 0, without failures, errors, skips, or native exits. Compilation and
-`git diff --check` passed. The historical native crash cause remains
-unconfirmed; authenticated live delivery is not part of this acceptance.
+`git diff --check` passed. The focused acceptance rerun passed all 18
+composer tests and two subtests without touching live Twitch.
+
+The isolated Windows package from
+`78ca3c4dcd5a0dcc7ffdc244dfdd2dd77cd2f20e` displayed
+`Version 0.4.0-alpha — Twitch Chat Send Responsiveness` on the Dashboard.
+With a fresh disposable profile, Live → Twitch Chat displayed the
+disconnected prompt and the composer with its message field and Send
+disabled. The isolated session exited normally, leaving no credential
+files, crash artifacts, or test processes. No authentication or live
+Twitch write was performed. Authenticated delivery remains outstanding;
+the historical native crash cause remains unconfirmed.
 
 **2026-12-03 — Native regression gate stabilization (separate from Twitch
 credential retention).** The historical Windows access violations happened
