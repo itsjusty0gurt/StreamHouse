@@ -4,6 +4,8 @@ Streamhouse Hub uses Twitch's current Helix and EventSub APIs rather than IRC.
 Product-facing naming and
 dependencies are defined in the
 [Streamhouse product-family reference](../architecture/product-family.md).
+For the outstanding Hub 0.4 live checks, see the
+[Twitch final acceptance runbook](twitch-final-acceptance.md).
 
 ## Authentication
 
@@ -382,10 +384,15 @@ or shortens it from schedule data. Each stable broadcaster ID has its own
 in-memory write restrictions and cooldown across account switches, token
 renewal, and reconnect. Hub reloads the displayed schedule rather than
 restoring it from another view. A late write result affects only the account
-that sent it. Restarting Hub loses this history; it is not evidence that an
-unconfirmed write failed. Check Twitch before retrying. The integrated changes
-passed mocked regression tests and packaged offline acceptance. Authenticated
-live behavior, including real Snooze and Run Ads requests, remains unverified.
+that sent it. **Accepted 0.4 limitation:** a full Hub restart loses both an
+unresolved write restriction and a known local cooldown. Hub does not replay
+the request, and the restart does not prove that Twitch rejected it. A fresh
+schedule can show whether another Snooze is available, but cannot identify
+the earlier write or recover a manual-ad cooldown. Check Twitch Creator
+Dashboard after an uncertain result; do not restart just to retry. No ad
+safety state is stored on disk. The integrated changes passed mocked
+regression tests and packaged offline acceptance. Authenticated live
+behavior, including real Snooze and Run Ads requests, remains unverified.
 
 Hub validates ad responses before updating restrictions. A commercial
 acknowledgement without a usable cooldown keeps the conservative Run Ads
@@ -838,10 +845,12 @@ pass. See [Development Status](../DEVELOPMENT_STATUS.md).
 
 ### Stream overview
 
-Planned dashboard items include stream uptime, follower count, estimated hours
-watched, and a stream health summary. If Hub calculates hours watched locally
-from sampled viewer counts, the UI and exports must label it as an estimate
-rather than official Twitch analytics.
+The **Twitch Stream Status** dock in **Live** includes Stream Overview cards
+for live/offline status, uptime, live viewers, followers, and subscribers.
+Uptime uses Twitch's stream start time. Missing subscriber data is not a
+zero count. Estimated hours watched from sampled viewer counts and a broader
+stream health summary are not part of these cards; a future local estimate
+must not be presented as official Twitch analytics.
 
 ### Engagement (Pass 3)
 

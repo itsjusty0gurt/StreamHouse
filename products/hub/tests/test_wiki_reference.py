@@ -551,6 +551,8 @@ def test_raid_out_started_reference_uses_successful_start_semantics() -> None:
 
     assert entry.title == "Twitch — Raid Out Started"
     assert "after twitch accepts an outgoing raid" in text
+    assert "raid page" in text
+    assert "start raid automation task" in text
     assert "cancelling the confirmation does not fire" in text
     assert "failed start raid request does not fire" in text
     assert "outgoing raid completed remains a separate later trigger" in text

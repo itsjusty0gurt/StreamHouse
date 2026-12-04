@@ -64,6 +64,27 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
+**2026-12-03 — Twitch final acceptance preparation.** Passes 1–4 and the
+credential retention, Chat Send, bot transport, and Qt ownership corrections
+are integrated. The latest production-code gate passed uninterrupted
+(2,013 tests and 544 subtests); the one-time Pass 4 exception does not carry
+forward. The historical native `0xC0000005` remains separately tracked with
+its cause unconfirmed. The [final acceptance runbook](hub/twitch-final-acceptance.md)
+groups outstanding live checks by impact and distinguishes prior automated
+and signed-out evidence from authenticated results. Preparation is not live
+acceptance or a feature-freeze decision.
+
+**Ad Manager restart safety accepted as a 0.4 limitation, not resolved.**
+Mocked service reconstruction demonstrated that a new instance can submit
+another commercial during a previously known cooldown or after an ambiguous
+commercial; a fresh eligible schedule can permit a second Snooze. The mock
+establishes local request eligibility, not that Twitch would accept a second
+commercial. An ad schedule cannot identify a specific earlier write or
+recover its commercial cooldown. Hub retains its in-process guards and
+no automatic retries; no ad safety state is persisted. Restart is not
+reconciliation. Check Twitch before retrying and do not rerun an ad routine
+just because Hub restarted.
+
 **2026-12-03 — Twitch Bot Transport Continuity integrated; signed-out
 packaged acceptance passed.**
 Bot auth previously used the full Twitch disconnect/reconnect. That closed
@@ -1171,8 +1192,9 @@ hidden Core Connections shell.
   leaves broadcaster auth untouched, and marks bot authentication as requiring
   attention. Deterministic service/auth coverage includes concurrent sends;
   real credentials were not invalidated to force a live 401.
-- Final Twitch module acceptance passed for the code at `dba19eb5`, including
-  enabled, disabled, and same-data-root re-enabled packaged startup.
+- Hub 0.3 Twitch module-conversion acceptance passed for the code at
+  `dba19eb5`, including enabled, disabled, and same-data-root re-enabled
+  packaged startup. This was not final 0.4 authenticated Twitch acceptance.
 
 ## Accepted module conversions
 
@@ -1317,9 +1339,9 @@ Reproduction/validation requirements:
 | Twitch reconnect MainWindow slice | 41 passed, 5 subtests passed; corrected focused rerun passed |
 | Twitch reconnect full gate | 1,390 passed, 374 subtests passed; one documented unrelated Counter cleanup failure |
 | Packaged reconnect build, Twitch enabled / disabled | Exit code 0 / 0 using isolated data roots; normal `dist` remained externally locked, so the same spec was built under ignored `.test-tmp` |
-| Final Twitch acceptance suite | 524 passed, 195 subtests passed |
-| Final Twitch MainWindow acceptance slice | 95 passed, 7 subtests passed; one documented unrelated Counter worker/cleanup failure |
-| Final packaged Twitch enabled / disabled / re-enabled | Exit code 0 / 0 / 0 using isolated data roots |
+| Hub 0.3 Twitch module-conversion acceptance suite | 524 passed, 195 subtests passed |
+| Hub 0.3 Twitch module-conversion MainWindow slice | 95 passed, 7 subtests passed; one documented unrelated Counter worker/cleanup failure |
+| Hub 0.3 Twitch module-conversion packaged enabled / disabled / re-enabled | Exit code 0 / 0 / 0 using isolated data roots |
 | Post-merge Twitch/module/Automation/Backup/Variables/OBS gate | 404 passed, 138 subtests passed |
 | Post-merge MainWindow/startup slice | 55 passed, 5 subtests passed |
 | Post-merge packaged smoke | Exit code 0 with Twitch re-enabled |
@@ -1336,9 +1358,11 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Track native Qt teardown instability separately. Authenticated Twitch
-   verification remains outstanding; final Twitch functional acceptance,
-   feature freeze, and OBS review were not started during Pass 4 integration.
+1. Run the [Twitch final acceptance runbook](hub/twitch-final-acceptance.md),
+   starting with authenticated reads on a disposable profile. Record or
+   explicitly defer live operations with maintainer approval. Track the
+   historical native Qt crash separately; the Twitch freeze and OBS review
+   have not started.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those

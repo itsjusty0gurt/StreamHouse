@@ -285,6 +285,8 @@ contextual Variables), and the current stabilization corrections are complete.
    and native crash stabilization remain separate.
 5. **Final Twitch functional acceptance:** verify the completed module, fix
    demonstrated defects, document limits, then freeze Twitch features for 0.4.
+   Use the [final acceptance runbook](hub/twitch-final-acceptance.md);
+   preparation does not count as authenticated acceptance or a freeze.
 6. **OBS development review:** begins only after Twitch completion.
 
 See [Development Status](DEVELOPMENT_STATUS.md) for the current position and

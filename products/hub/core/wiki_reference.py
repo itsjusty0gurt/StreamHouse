@@ -552,7 +552,7 @@ def _trigger_entry(
     elif trigger_id == "channel.raid.outgoing.started":
         configuration = (
             "No fields are required; attach the trigger to a routine and enable it.",
-            "It fires once after Twitch accepts an outgoing raid started from Hub's Raid page.",
+            "It fires once after Twitch accepts an outgoing raid started from Hub's Raid page or the Start Raid Automation task.",
         )
         additional_sections = (
             WikiSection(
@@ -560,7 +560,7 @@ def _trigger_entry(
                 (
                     "Selecting a target, opening the confirmation, or cancelling the confirmation does not fire this trigger.",
                     "A failed Start Raid request does not fire it; cancelling an already-started countdown does not undo the initiation event.",
-                    "Raid source, target, and the target's observed viewer count are available through the raid Variables.",
+                    "Raid Variables include the source and target. The Raid page supplies its observed target viewer count; the Automation task does not independently measure it.",
                     "Outgoing Raid Completed remains a separate later trigger driven by Twitch's authoritative channel.raid confirmation.",
                 ),
             ),
