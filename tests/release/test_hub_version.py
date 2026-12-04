@@ -10,10 +10,11 @@ from unittest.mock import patch
 
 from products.hub.version import (
     DEVELOPMENT_BUILD_RESOURCE,
+    DevelopmentBuild,
     HUB_INSTALLER_BASENAME,
     HUB_VERSION,
     HUB_WINDOWS_VERSION,
-    read_bundled_development_label,
+    read_bundled_development_build,
 )
 
 
@@ -95,25 +96,31 @@ class HubVersionTests(unittest.TestCase):
             for pattern in stale_patterns:
                 self.assertIsNone(pattern.search(contents), f"{path}: {pattern.pattern}")
 
-    def test_development_label_is_read_only_from_the_frozen_bundle(self) -> None:
+    def test_development_build_is_read_only_from_the_frozen_bundle(self) -> None:
         label = "Version 0.4.0-alpha — Twitch Stream Information (Pass 4)"
+        commit = "a123456789" * 4
+        metadata = {"label": label, "source_commit": commit}
         with TemporaryDirectory() as directory:
             resource = Path(directory) / DEVELOPMENT_BUILD_RESOURCE
             with patch.object(sys, "frozen", True, create=True), patch.object(
                 sys, "_MEIPASS", directory, create=True
             ):
-                self.assertIsNone(read_bundled_development_label())
-                resource.write_text(json.dumps(label), encoding="utf-8-sig")
-                self.assertEqual(read_bundled_development_label(), label)
+                self.assertIsNone(read_bundled_development_build())
+                resource.write_text(json.dumps(metadata), encoding="utf-8-sig")
+                self.assertEqual(read_bundled_development_build(), DevelopmentBuild(label, commit))
+                for source in (None, "abc", "x" * 40, commit + "\n"):
+                    with self.subTest(source=source):
+                        resource.write_text(json.dumps({**metadata, "source_commit": source}), encoding="utf-8")
+                        self.assertEqual(read_bundled_development_build(), DevelopmentBuild(label))
                 resource.write_text("invalid JSON", encoding="utf-8")
-                self.assertIsNone(read_bundled_development_label())
-                resource.write_text(json.dumps(label + "\n"), encoding="utf-8")
-                self.assertIsNone(read_bundled_development_label())
-            resource.write_text(json.dumps(label), encoding="utf-8")
+                self.assertIsNone(read_bundled_development_build())
+                resource.write_text(json.dumps({**metadata, "label": label + "\n"}), encoding="utf-8")
+                self.assertIsNone(read_bundled_development_build())
+            resource.write_text(json.dumps(metadata), encoding="utf-8")
             with patch.object(sys, "frozen", False, create=True), patch.object(
                 sys, "_MEIPASS", directory, create=True
             ):
-                self.assertIsNone(read_bundled_development_label())
+                self.assertIsNone(read_bundled_development_build())
 
     def test_build_and_release_scripts_share_the_development_marker(self) -> None:
         for filename in (

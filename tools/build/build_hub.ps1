@@ -49,9 +49,20 @@ try {
     if ($isDevelopment) {
         New-Item -ItemType Directory -Path $stagingRoot | Out-Null
         $marker = Join-Path $stagingRoot "hub-development-build.json"
-        # Display text only; the executable and installer retain HUB_VERSION.
+        # Display/diagnostic metadata only; the executable and installer retain HUB_VERSION.
         $label = "Version $TargetVersion $([char]0x2014) $Feature"
-        ConvertTo-Json -InputObject $label -Compress | Set-Content -LiteralPath $marker -Encoding UTF8
+        $sourceCommit = $null
+        if (Get-Command git -CommandType Application -ErrorAction SilentlyContinue) {
+            $head = & git rev-parse --verify HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and $head -cmatch '^[a-f0-9]{40}$') {
+                $worktreeStatus = & git status --porcelain=v1 --untracked-files=all 2>$null
+                if ($LASTEXITCODE -eq 0 -and -not $worktreeStatus) {
+                    $sourceCommit = $head
+                }
+            }
+        }
+        ConvertTo-Json -InputObject @{ label = $label; source_commit = $sourceCommit } -Compress |
+            Set-Content -LiteralPath $marker -Encoding UTF8
         $developmentData = @("--add-data", "$marker;.")
     }
 

@@ -2212,10 +2212,12 @@ For a packaged Hub development build, supply the target explicitly:
 .\tools\build\build_hub.ps1 -TargetVersion '0.4.0-alpha' -Feature 'Twitch Stream Information (Pass 4)'
 ```
 
-The packager adds a display-only `hub-development-build.json` resource for
-that bundle. Hub reads it before Qt starts and passes its text to the existing
-Dashboard version label: `Version <target> — Develop` by default, or the
-supplied feature/task name. No environment variable, Git checkout, or user
+The packager adds a `hub-development-build.json` resource for that bundle.
+Hub reads it before Qt starts and passes its label to the existing Dashboard:
+`Version <target> — Develop` by default, or the supplied feature/task name.
+The startup log records the same label and the full Git SHA from a clean
+build checkout, or marks the commit unavailable. Runtime startup never needs
+Git or accesses the build checkout. No environment variable, Git checkout, or user
 settings are needed at launch. Official builds use the existing no-argument
 command and omit the resource; the release ZIP and installer reject a bundle
 that contains it. The Dashboard then displays `Version <HUB_VERSION>` without

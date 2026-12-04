@@ -203,6 +203,43 @@ class TwitchAuthServiceTests(unittest.TestCase):
         store.save.assert_not_called()
         store.clear.assert_not_called()
 
+    def test_unauthorized_recovery_logs_only_current_role_and_safe_outcome(self) -> None:
+        old = TwitchToken("old-access", "old-refresh", 999, [], user_id="42", login="fixture-login")
+        new = TwitchToken("new-access", "new-refresh", 9999, [], user_id="42", login="fixture-login")
+        cases = (
+            ("twitch_auth_changed", "broadcaster", None, "recovered; renewed credentials validated and saved"),
+            ("twitch_bot_auth_changed", "bot", TimeoutError("private-response"), "deferred; will retry validation"),
+            ("twitch_bot_auth_changed", "bot", HTTPError(None, 401, "private-response", {}, None), "reauthorization required"),
+        )
+        for event_name, role, error, outcome in cases:
+            with self.subTest(role=role, outcome=outcome):
+                client, store = Mock(), Mock()
+                client.refresh.return_value = client.validate.return_value = new
+                client.refresh.side_effect = error
+                auth = TwitchAuthService(client=client, store=store, event_name=event_name)
+                auth.token, auth.state = old, TwitchAuthState.SIGNED_IN
+                with patch("products.hub.twitch.auth.Logger.info") as info:
+                    self.assertIs(auth.recover_unauthorized_and_wait(old), new if error is None else None)
+                info.assert_called_once_with(
+                    f"Twitch authorization recovery ({role}): {outcome}.", source="TWITCH"
+                )
+                store.clear.assert_not_called()
+
+        client, store = Mock(), Mock()
+        auth = TwitchAuthService(client=client, store=store)
+        auth.token, auth.state = old, TwitchAuthState.SIGNED_IN
+        client.validate.return_value = new
+
+        def sign_out_while_refreshing(_token):
+            auth.sign_out()
+            return new
+
+        client.refresh.side_effect = sign_out_while_refreshing
+        with patch("products.hub.twitch.auth.Logger.info") as info:
+            self.assertIsNone(auth.recover_unauthorized_and_wait(old))
+        info.assert_not_called()
+        store.save.assert_not_called()
+
     def test_maintenance_validation_is_not_an_auth_state_transition(self) -> None:
         token = TwitchToken(
             "access", "refresh", 9_999_999_999, [], user_id="42", login="channel"

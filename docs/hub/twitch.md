@@ -38,6 +38,10 @@ For the outstanding Hub 0.4 live checks, see the
   and is not used. Successful validation or reauthorization replaces the
   stored credentials; it never acts on the other account. A rotated grant can
   be retained for later validation without being used for Twitch requests yet.
+  For an API 401 recovery, the session log names only the role (broadcaster or
+  bot) and the outcome: renewed credentials validated and saved, validation
+  deferred, or reauthorization required. Log recovery success is not proof
+  that the original API request was retried or completed.
 - Broadcaster and optional bot setup is presented under **Twitch > Account**.
   The page uses these module-owned auth services, shows each identity and
   connection state independently, and loads profile images through the existing

@@ -272,6 +272,7 @@ class TwitchAuthService:
                 generation = self._generation
             return self._check_session(
                 current, current, generation, refresh_due=True, rejected=True,
+                authorization_recovery=True,
             )
 
     def reject_unauthorized_token(self, rejected_token: TwitchToken) -> None:
@@ -337,6 +338,7 @@ class TwitchAuthService:
         refresh_due: bool = False,
         rejected: bool = False,
         maintenance: bool = False,
+        authorization_recovery: bool = False,
     ) -> TwitchToken | None:
         with self._session_lock:
             if not self._session_is_current(generation, active):
@@ -368,6 +370,8 @@ class TwitchAuthService:
                     isinstance(error, HTTPError) and error.code == 401
                 ):
                     self._require_authorization()
+                    if authorization_recovery:
+                        self._log_authorization_recovery("reauthorization required")
                     return None
                 if candidate is not token and token.user_id and candidate.user_id == token.user_id:
                     try:
@@ -375,6 +379,8 @@ class TwitchAuthService:
                     except _AUTH_FAILURES:
                         Logger.warning("Could not save renewed Twitch credentials.", source="TWITCH")
                 self._defer_validation(candidate, active, rejected or candidate is not token)
+                if authorization_recovery:
+                    self._log_authorization_recovery("deferred; will retry validation")
             return None
 
         with self._session_lock:
@@ -384,6 +390,8 @@ class TwitchAuthService:
                 self.store.save(validated)
             except _AUTH_FAILURES:
                 self._defer_validation(validated, active, rejected or refresh_due)
+                if authorization_recovery:
+                    self._log_authorization_recovery("deferred; will retry validation")
                 return None
             self.token, self._pending_token = validated, None
             if active is None:
@@ -395,6 +403,8 @@ class TwitchAuthService:
                         source="TWITCH",
                     )
             self._set_state(TwitchAuthState.SIGNED_IN, validated.login)
+            if authorization_recovery:
+                self._log_authorization_recovery("recovered; renewed credentials validated and saved")
             if maintenance:
                 Events.emit(
                     "twitch_token_refreshed" if refresh_due else "twitch_token_validated",
@@ -402,6 +412,12 @@ class TwitchAuthService:
                     token=validated,
                 )
             return validated
+
+    def _log_authorization_recovery(self, outcome: str) -> None:
+        # Fixed role and outcome only: never include exceptions, response bodies,
+        # account identities, or credentials in the session diagnostic.
+        role = "bot" if self.event_name == "twitch_bot_auth_changed" else "broadcaster"
+        Logger.info(f"Twitch authorization recovery ({role}): {outcome}.", source="TWITCH")
 
     def _defer_validation(
         self, token: TwitchToken, active: TwitchToken | None, suspend: bool,

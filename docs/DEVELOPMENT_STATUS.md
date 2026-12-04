@@ -64,6 +64,25 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
+**2026-12-04 — Twitch live-session diagnostics follow-up.** The reviewed
+backup warnings came from nonempty saved trigger IDs that no provider could
+resolve, not routines saved with no trigger; the warnings preceded the main
+broadcast. The selected OBS collection still contained all four configured
+scene-change trigger scenes, but lacked two sources referenced by the tasks.
+The old log did not identify the exact task behind each failed OBS lookup.
+No configuration, Backup, OBS behavior, or Run History persistence changed.
+Development packages now log the embedded Dashboard label and, when verified
+at packaging time, the full source commit. Twitch 401 recovery logs only the
+account role and outcome, without credentials, identity, or response content.
+Focused validation passed 205 tests and 96 subtests. The first uninterrupted
+attempt stopped after 669 passes with `0xC0000005` constructing the Twitch
+Account Qt network manager. The affected three-test sequence then passed on
+both unchanged `develop` and the diagnostics branch. Without changing the
+code or fixtures, one uninterrupted retry passed 2,014 tests and 551 subtests
+(exit 0). Compilation and diff checks passed. The first fault remains on the
+historical native-crash track, with its cause unconfirmed. Authenticated
+validation remains outstanding.
+
 **2026-12-03 — Twitch final acceptance preparation.** Passes 1–4 and the
 credential retention, Chat Send, bot transport, and Qt ownership corrections
 are integrated. The latest production-code gate passed uninterrupted
