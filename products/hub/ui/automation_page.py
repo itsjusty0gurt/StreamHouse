@@ -5295,7 +5295,8 @@ class AutomationPage(QWidget):
                 )
             else:
                 content = builders[kind](trigger)
-                provider_issue = self._trigger_provider_issue(kind)
+                # The OBS builder supplies its own availability status.
+                provider_issue = "" if kind == "obs" else self._trigger_provider_issue(kind)
                 if provider_issue:
                     content = replace(
                         content, issues=(*content.issues, provider_issue),
@@ -5467,11 +5468,14 @@ class AutomationPage(QWidget):
             trigger.filters,
             defaults.get(trigger.event_type, "Any matching event"),
         )
+        provider_issue = self._trigger_provider_issue("obs")
         return TriggerCardContent(
             title=f"OBS — {display}",
             summary=summary,
             family="OBS",
             enabled=trigger.enabled,
+            issues=(provider_issue,) if provider_issue else (),
+            status="Unavailable" if provider_issue and trigger.enabled else "",
         )
 
     @staticmethod

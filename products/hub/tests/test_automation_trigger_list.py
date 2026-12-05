@@ -134,7 +134,11 @@ class AutomationTriggerListTests(unittest.TestCase):
         self.page.select_routine(routine.routine_id)
         self.assertEqual(self.page._selected_trigger(), ("obs", trigger.trigger_id))
         self.assertIn("OBS module is disabled or unavailable", self.page.routine_summary_label.text())
-        self.assertIn("OBS module is disabled or unavailable", self.page.trigger_list.currentItem().toolTip())
+        item = self.page.trigger_list.currentItem()
+        card = self.page.trigger_list.itemWidget(item)
+        self.assertEqual(card.content.issues, ("OBS module is disabled or unavailable.",))
+        self.assertEqual(card.state_label.text(), "Unavailable")
+        self.assertEqual(item.toolTip().count("OBS module is disabled or unavailable"), 1)
         self.assertNotIn("unresolved", self.page.routine_summary_label.text())
 
     def test_double_click_uses_shared_editor_for_core_twitch_and_obs(self) -> None:
