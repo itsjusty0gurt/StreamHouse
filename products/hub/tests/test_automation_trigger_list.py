@@ -2,11 +2,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 
 from products.hub.automation.core_triggers import CoreTriggerStore
 from products.hub.automation.models import TaskDefinition
@@ -15,6 +15,7 @@ from products.hub.automation.service import AutomationService
 from products.hub.automation.tasks import TaskRegistry
 from products.hub.integrations.music_triggers import MusicTriggerStore
 from products.hub.modules import (
+    Availability,
     TriggerProviderContribution,
     TriggerProviderRegistry,
 )
@@ -60,6 +61,7 @@ class AutomationTriggerListTests(unittest.TestCase):
             self.task_registry,
         )
         providers = TriggerProviderRegistry()
+        self.obs_availability = Mock(return_value=Availability(True))
         providers.register(
             TriggerProviderContribution(
                 provider_id="obs.automation",
@@ -67,6 +69,7 @@ class AutomationTriggerListTests(unittest.TestCase):
                 display_name="OBS",
                 store=self.obs_store,
                 event_types=OBS_TRIGGER_TYPES,
+                availability=self.obs_availability,
             )
         )
         self.page = AutomationPage(
@@ -86,6 +89,53 @@ class AutomationTriggerListTests(unittest.TestCase):
         self.page.deleteLater()
         self.application.processEvents()
         self.directory.cleanup()
+
+    def test_unresolved_saved_links_are_counted_and_only_removed_after_confirmation(self) -> None:
+        routine = self.routine_store.add("Preserved routine")
+        task = self.routine_store.add_task(
+            routine.routine_id, task_type="core.comment", name="Keep this task",
+        )
+        self.routine_store.link_trigger(routine.routine_id, "missing-primary")
+        valid = self.event_store.add(routine.routine_id, "channel.raid")
+        self.routine_store.link_trigger(routine.routine_id, "missing-secondary")
+        self.page.select_routine(routine.routine_id)
+        self.assertEqual(self.page.editor_tabs.tabText(0), "Triggers (3)")
+        self.assertIn("2 unresolved trigger links", self.page.routine_summary_label.text())
+        self.assertEqual(self.page.trigger_list.count(), 3)
+        self.page._select_trigger("unresolved", "missing-primary")
+        self.assertIn("missing-primary", self.page.trigger_list.currentItem().toolTip())
+        self.assertFalse(self.page.edit_trigger_button.isEnabled())
+        self.assertTrue(self.page.remove_trigger_button.isEnabled())
+        self.page._edit_trigger()  # No dialog from double-click or a direct edit action.
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            self.page._remove_trigger()
+        self.assertEqual(self.routine_store.get(routine.routine_id).trigger_ids, (
+            "missing-primary", valid.trigger_id, "missing-secondary",
+        ))
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.page._remove_trigger()
+        saved = RoutineStore(self.routine_store.path)
+        saved.load()
+        self.assertEqual(saved.get(routine.routine_id).trigger_ids, (
+            valid.trigger_id, "missing-secondary",
+        ))
+        self.assertEqual(saved.matching(valid.trigger_id)[0].tasks[0].task_id, task.task_id)
+        self.assertIn("no definition", self.page.trigger_list.itemWidget(
+            self.page.trigger_list.item(1)
+        ).accessibleName())
+        self.assertIs(self.event_store.get(valid.trigger_id), valid)
+        self.assertEqual(self.page.editor_tabs.tabText(0), "Triggers (2)")
+        self.assertIn("1 unresolved trigger link", self.page.routine_summary_label.text())
+
+    def test_unavailable_provider_definition_is_not_an_unresolved_link(self) -> None:
+        routine = self.routine_store.add("Offline OBS routine")
+        trigger = self.obs_store.add(routine.routine_id, "CurrentProgramSceneChanged")
+        self.obs_availability.return_value = Availability(False, "OBS module is disabled or unavailable.")
+        self.page.select_routine(routine.routine_id)
+        self.assertEqual(self.page._selected_trigger(), ("obs", trigger.trigger_id))
+        self.assertIn("OBS module is disabled or unavailable", self.page.routine_summary_label.text())
+        self.assertIn("OBS module is disabled or unavailable", self.page.trigger_list.currentItem().toolTip())
+        self.assertNotIn("unresolved", self.page.routine_summary_label.text())
 
     def test_double_click_uses_shared_editor_for_core_twitch_and_obs(self) -> None:
         routine = self.routine_store.add("Double-click trigger editors")

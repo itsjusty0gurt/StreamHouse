@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import json
@@ -266,6 +267,16 @@ class NewRoutineDialog(QDialog):
         }
 
 
+def _fixed_trigger_event_heading(name: str) -> QLabel:
+    heading = QLabel(name)
+    heading.setTextFormat(Qt.TextFormat.PlainText)
+    heading.setObjectName("fixedTriggerEvent")
+    heading.setStyleSheet("font-weight: 650;")
+    heading.setWordWrap(True)
+    heading.setToolTip("The event is fixed for an existing trigger. Create a new trigger to change it.")
+    return heading
+
+
 class TwitchEventTriggerDialog(QDialog):
     def __init__(
         self,
@@ -281,20 +292,13 @@ class TwitchEventTriggerDialog(QDialog):
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        self.event_type_combo = QComboBox()
-        for event_type in TWITCH_EVENT_AUTOMATION_TYPES:
-            self.event_type_combo.addItem(
-                twitch_trigger_display_name(event_type, menu=True), event_type
-            )
-        if trigger:
-            self.event_type_combo.setCurrentIndex(
-                max(self.event_type_combo.findData(trigger.event_type), 0)
-            )
-            self.event_type_combo.setEnabled(False)
-            self.event_type_combo.setToolTip(
-                "The event type is fixed for an existing trigger. "
-                "Create a new trigger to choose a different event."
-            )
+        self._fixed_event_type = trigger.event_type if trigger else ""
+        self.event_type_combo = None if trigger else QComboBox()
+        if self.event_type_combo is not None:
+            for event_type in TWITCH_EVENT_AUTOMATION_TYPES:
+                self.event_type_combo.addItem(
+                    twitch_trigger_display_name(event_type, menu=True), event_type
+                )
         self.filters_edit = QLineEdit()
         self.filters_edit.setPlaceholderText("reward.id=abc123, tier=1000")
         seeded_filters = dict(trigger.filters) if trigger else {}
@@ -335,7 +339,10 @@ class TwitchEventTriggerDialog(QDialog):
             "This setting is shared by all First Message triggers."
         )
         self.raid_suppression_help.setWordWrap(True)
-        form.addRow("Event", self.event_type_combo)
+        if self.event_type_combo is None:
+            form.addRow(_fixed_trigger_event_heading(twitch_trigger_display_name(self._fixed_event_type, menu=True)))
+        else:
+            form.addRow("Event", self.event_type_combo)
         form.addRow("User", self.user_filter_edit)
         form.addRow("Status", self.status_filter_combo)
         form.addRow("Advanced field filters", self.filters_edit)
@@ -352,9 +359,8 @@ class TwitchEventTriggerDialog(QDialog):
         )
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
-        self.event_type_combo.currentIndexChanged.connect(
-            self._update_reset_visibility
-        )
+        if self.event_type_combo is not None:
+            self.event_type_combo.currentIndexChanged.connect(self._update_reset_visibility)
         self.raid_suppression_check.toggled.connect(
             self._update_reset_visibility
         )
@@ -368,10 +374,11 @@ class TwitchEventTriggerDialog(QDialog):
         layout.addWidget(buttons)
 
     def values(self) -> dict[str, object]:
+        event_type = self._selected_event_type()
         return {
-            "event_type": str(self.event_type_combo.currentData()),
+            "event_type": event_type,
             "filters": _twitch_event_filters(
-                str(self.event_type_combo.currentData()),
+                event_type,
                 self.filters_edit.text(),
                 user_login=self.user_filter_edit.text(),
                 status=str(self.status_filter_combo.currentData() or ""),
@@ -382,11 +389,12 @@ class TwitchEventTriggerDialog(QDialog):
             "raid_suppression_minutes": self.raid_suppression_spin.value(),
         }
 
+    def _selected_event_type(self) -> str:
+        return self._fixed_event_type if self.event_type_combo is None else str(self.event_type_combo.currentData())
+
     def _update_reset_visibility(self) -> None:
-        visible = (
-            self.event_type_combo.currentData()
-            == "channel.chat.first_message"
-        )
+        event_type = self._selected_event_type()
+        visible = event_type == "channel.chat.first_message"
         self.reset_spin.setVisible(visible)
         form = self.layout().itemAt(0).layout()
         label = form.labelForField(self.reset_spin)
@@ -397,7 +405,6 @@ class TwitchEventTriggerDialog(QDialog):
             visible and self.raid_suppression_check.isChecked()
         )
         self.raid_suppression_help.setVisible(visible)
-        event_type = str(self.event_type_combo.currentData())
         for field, field_visible in (
             (self.user_filter_edit, event_type in TWITCH_USER_FILTER_TYPES),
             (self.status_filter_combo, event_type in TWITCH_STATUS_FILTER_TYPES),
@@ -839,25 +846,19 @@ class ObsTriggerDialog(QDialog):
         self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        self.event_combo = QComboBox()
-        for event_type, label in OBS_TRIGGER_TYPES.items():
-            self.event_combo.addItem(label, event_type)
+        self._fixed_event_type = trigger.event_type if trigger else ""
+        self.event_combo = None if trigger else QComboBox()
+        if self.event_combo is not None:
+            for event_type, label in OBS_TRIGGER_TYPES.items():
+                self.event_combo.addItem(label, event_type)
         self.enabled_check = QCheckBox("Enabled")
         self.enabled_check.setChecked(trigger.enabled if trigger else True)
-        selected_event_type = (
-            trigger.event_type if trigger is not None else initial_event_type
-        )
-        if selected_event_type:
-            self.event_combo.setCurrentIndex(
-                max(self.event_combo.findData(selected_event_type), 0)
-            )
-        if trigger is not None:
-            self.event_combo.setEnabled(False)
-            self.event_combo.setToolTip(
-                "The event type is fixed for an existing trigger. "
-                "Create a new trigger to choose a different event."
-            )
-        form.addRow("OBS event", self.event_combo)
+        if self.event_combo is None:
+            form.addRow(_fixed_trigger_event_heading(OBS_TRIGGER_TYPES.get(self._fixed_event_type, self._fixed_event_type)))
+        else:
+            if initial_event_type:
+                self.event_combo.setCurrentIndex(max(self.event_combo.findData(initial_event_type), 0))
+            form.addRow("OBS event", self.event_combo)
         form.addRow("", self.enabled_check)
         layout.addLayout(form)
 
@@ -899,7 +900,8 @@ class ObsTriggerDialog(QDialog):
         buttons.accepted.connect(self._accept_values)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.event_combo.currentIndexChanged.connect(self._event_changed)
+        if self.event_combo is not None:
+            self.event_combo.currentIndexChanged.connect(self._event_changed)
         self.finished.connect(lambda _result: self._invalidate_discovery())
         self._event_changed()
 
@@ -910,7 +912,7 @@ class ObsTriggerDialog(QDialog):
             if value:
                 filters[definition.key] = value
         return {
-            "event_type": str(self.event_combo.currentData()),
+            "event_type": self._selected_event_type(),
             "filters": filters,
             "enabled": self.enabled_check.isChecked(),
         }
@@ -923,15 +925,18 @@ class ObsTriggerDialog(QDialog):
             return
         self.accept()
 
+    def _selected_event_type(self) -> str:
+        return self._fixed_event_type if self.event_combo is None else str(self.event_combo.currentData())
+
     def _definitions(self) -> tuple[ObsTriggerFilterDefinition, ...]:
         return OBS_TRIGGER_FILTER_DEFINITIONS.get(
-            str(self.event_combo.currentData()), ()
+            self._selected_event_type(), ()
         )
 
     def _event_changed(self, _index: int = -1) -> None:
         if self._active_event_type:
             self._filter_seed = self._current_filters()
-        self._active_event_type = str(self.event_combo.currentData())
+        self._active_event_type = self._selected_event_type()
         definitions = self._definitions()
         while self.filter_form.rowCount():
             self.filter_form.removeRow(0)
@@ -4684,8 +4689,7 @@ class AutomationPage(QWidget):
             group_item.setExpanded(expanded)
             self._group_expansion_state[group_id] = expanded
             for routine in routines:
-                trigger_count = self._routine_trigger_count(routine.routine_id)
-                issues = self._routine_issues(routine, trigger_count)
+                issues = self._routine_issues(routine)
                 card_content = self._routine_card_content(routine, issues)
                 item = QTreeWidgetItem((routine.name,))
                 item.setData(0, Qt.ItemDataRole.UserRole, routine.routine_id)
@@ -4783,13 +4787,38 @@ class AutomationPage(QWidget):
         self.setProperty("selectedRoutineId", routine_id)
         self._show_routine(self.routine_store.get(routine_id) if routine_id else None)
 
-    def _routine_trigger_count(self, routine_id: str) -> int:
-        return (
-            (1 if self.trigger_store.for_routine(routine_id) else 0)
-            + len(self.event_trigger_store.for_routine(routine_id))
-            + len(self.core_trigger_store.for_routine(routine_id))
-            + len(self.obs_trigger_store.for_routine(routine_id))
-            + len(self.music_trigger_store.for_routine(routine_id))
+    def _routine_trigger_links(self, routine):
+        """Resolve saved references without mutating either side of the link."""
+        routine_id = routine.routine_id
+        command = self.trigger_store.for_routine(routine_id)
+        definitions = {command.trigger_id: ("command", command)} if command else {}
+        for kind, store in (
+            ("event", self.event_trigger_store),
+            ("core", self.core_trigger_store),
+            ("obs", self.obs_trigger_store),
+            ("music", self.music_trigger_store),
+        ):
+            for trigger in store.for_routine(routine_id):
+                trigger_kind = kind
+                if kind == "event" and trigger.event_type == KEYWORD_PHRASE_EVENT_TYPE:
+                    trigger_kind = "keyword"
+                definitions[trigger.trigger_id] = (trigger_kind, trigger)
+        return [
+            (trigger_id, *definitions.get(trigger_id, ("unresolved", None)))
+            for trigger_id in routine.trigger_ids
+        ]
+
+    def _trigger_provider_issue(self, kind: str) -> str:
+        provider_id = {
+            "command": "twitch.automation", "keyword": "twitch.automation",
+            "event": "twitch.automation", "obs": "obs.automation",
+        }.get(kind)
+        provider = self.trigger_provider_registry.get(provider_id) if provider_id else None
+        if provider is None:
+            return ""
+        availability = provider.current_availability()
+        return "" if availability.available else (
+            availability.detail or f"The {provider.display_name} provider is unavailable."
         )
 
     def _routine_card_content(self, routine, issues: list[str]) -> RoutineCardContent:
@@ -5149,12 +5178,20 @@ class AutomationPage(QWidget):
             + 4,
         )
 
-    def _routine_issues(self, routine, trigger_count: int | None = None) -> list[str]:
+    def _routine_issues(self, routine, links=None) -> list[str]:
         issues: list[str] = []
-        if routine.managed_by and trigger_count == 0:
+        links = self._routine_trigger_links(routine) if links is None else links
+        missing = sum(kind == "unresolved" for _, kind, _ in links)
+        if missing:
+            issues.append(f"{missing} unresolved trigger link{'s' if missing != 1 else ''}")
+        elif routine.managed_by and not links:
             issues.append(
                 "Owning trigger no longer exists; assign a new trigger or delete this routine"
             )
+        for _, kind, _ in links:
+            issue = self._trigger_provider_issue(kind)
+            if issue and issue not in issues:
+                issues.append(issue)
         if not routine.tasks:
             issues.append("Routine has no tasks")
         elif not any(task.enabled for task in routine.tasks):
@@ -5214,16 +5251,12 @@ class AutomationPage(QWidget):
             self.task_list.setProperty("routine_id", "")
             self.test_task_button.setEnabled(False)
             return
-        command = self.trigger_store.for_routine(routine.routine_id)
-        event_triggers = self.event_trigger_store.for_routine(routine.routine_id)
-        core_triggers = self.core_trigger_store.for_routine(routine.routine_id)
-        obs_triggers = self.obs_trigger_store.for_routine(routine.routine_id)
-        music_triggers = self.music_trigger_store.for_routine(routine.routine_id)
+        links = self._routine_trigger_links(routine)
         self.routine_title_label.setText(routine.name)
-        trigger_count = self._routine_trigger_count(routine.routine_id)
+        trigger_count = len(links)
         group = self.routine_store.get_group(routine.group_id)
         queue = self.queue_store.resolve(routine.queue_id)
-        issues = self._routine_issues(routine, trigger_count)
+        issues = self._routine_issues(routine, links)
         self.routine_summary_label.setText(
             f"{group.name if group else 'Ungrouped'}  •  {trigger_count} trigger(s)"
             f"  •  {len(routine.tasks)} task(s)"
@@ -5234,50 +5267,41 @@ class AutomationPage(QWidget):
         self.routine_enabled_check.blockSignals(True)
         self.routine_enabled_check.setChecked(routine.enabled)
         self.routine_enabled_check.blockSignals(False)
-        self._refresh_trigger(routine, command, event_triggers, core_triggers, obs_triggers, music_triggers)
+        self._refresh_trigger(links)
         self._refresh_tasks(routine)
         self._refresh_settings(routine)
         self._refresh_routine_history()
 
-    def _refresh_trigger(
-        self, routine, command, event_triggers, core_triggers, obs_triggers, music_triggers
-    ) -> None:
+    def _refresh_trigger(self, links) -> None:
         self.trigger_list.blockSignals(True)
         self.trigger_list.clear()
-        if command is not None:
-            self._add_trigger_card(
-                command.trigger_id,
-                "command",
-                self._command_trigger_card_content(command),
-            )
-        for trigger in event_triggers:
-            if trigger.event_type == KEYWORD_PHRASE_EVENT_TYPE:
-                kind = "keyword"
+        builders = {
+            "command": self._command_trigger_card_content,
+            "event": self._event_trigger_card_content,
+            "keyword": self._event_trigger_card_content,
+            "core": self._core_trigger_card_content,
+            "obs": self._obs_trigger_card_content,
+            "music": self._music_trigger_card_content,
+        }
+        for trigger_id, kind, trigger in links:
+            if kind == "unresolved":
+                content = TriggerCardContent(
+                    title="Unresolved trigger",
+                    summary=f"Saved reference: {trigger_id}",
+                    family="Other",
+                    status="No definition",
+                    issues=("No matching trigger definition is loaded for this routine. "
+                            "Hub cannot identify its provider from the saved ID.",),
+                )
             else:
-                kind = "event"
-            self._add_trigger_card(
-                trigger.trigger_id,
-                kind,
-                self._event_trigger_card_content(trigger),
-            )
-        for trigger in core_triggers:
-            self._add_trigger_card(
-                trigger.trigger_id,
-                "core",
-                self._core_trigger_card_content(trigger),
-            )
-        for trigger in obs_triggers:
-            self._add_trigger_card(
-                trigger.trigger_id,
-                "obs",
-                self._obs_trigger_card_content(trigger),
-            )
-        for trigger in music_triggers:
-            self._add_trigger_card(
-                trigger.trigger_id,
-                "music",
-                self._music_trigger_card_content(trigger),
-            )
+                content = builders[kind](trigger)
+                provider_issue = self._trigger_provider_issue(kind)
+                if provider_issue:
+                    content = replace(
+                        content, issues=(*content.issues, provider_issue),
+                        status="Unavailable" if content.enabled else "Disabled",
+                    )
+            self._add_trigger_card(trigger_id, kind, content)
         self.trigger_list.blockSignals(False)
         self.editor_tabs.setTabText(0, f"Triggers ({self.trigger_list.count()})")
         if self.trigger_list.count() == 0:
@@ -5443,13 +5467,11 @@ class AutomationPage(QWidget):
             trigger.filters,
             defaults.get(trigger.event_type, "Any matching event"),
         )
-        availability = self.obs_provider.current_availability()
         return TriggerCardContent(
             title=f"OBS — {display}",
             summary=summary,
             family="OBS",
             enabled=trigger.enabled,
-            issues=(() if availability.available else (availability.detail,)),
         )
 
     @staticmethod
@@ -5960,7 +5982,8 @@ class AutomationPage(QWidget):
         self._add_trigger_submenu(menu)
         if trigger_id:
             menu.addSeparator()
-            menu.addAction("Edit", self._edit_trigger)
+            if kind != "unresolved":
+                menu.addAction("Edit", self._edit_trigger)
             menu.addAction("Remove", self._remove_trigger)
         menu.exec(self.trigger_list.viewport().mapToGlobal(position))
 
@@ -6266,14 +6289,14 @@ class AutomationPage(QWidget):
                 break
 
     def _trigger_selection_changed(self) -> None:
-        _, trigger_id = self._selected_trigger()
+        kind, trigger_id = self._selected_trigger()
         current = self.trigger_list.currentItem()
         for index in range(self.trigger_list.count()):
             item = self.trigger_list.item(index)
             card = self.trigger_list.itemWidget(item)
             if isinstance(card, TriggerCardWidget):
                 card.set_selected(item is current)
-        self.edit_trigger_button.setEnabled(bool(trigger_id))
+        self.edit_trigger_button.setEnabled(bool(trigger_id) and kind != "unresolved")
         self.remove_trigger_button.setEnabled(bool(trigger_id))
 
     def _edit_trigger_item(self, item: QListWidgetItem | None) -> None:
@@ -6285,7 +6308,7 @@ class AutomationPage(QWidget):
     def _edit_trigger(self) -> None:
         routine = self.routine_store.get(self._selected_routine_id)
         kind, trigger_id = self._selected_trigger()
-        if routine is None or not trigger_id:
+        if routine is None or not trigger_id or kind == "unresolved":
             return
         if kind == "event":
             trigger = self.event_trigger_store.get(trigger_id)
@@ -6545,7 +6568,9 @@ class AutomationPage(QWidget):
         kind, trigger_id = self._selected_trigger()
         if routine is None or not trigger_id:
             return
-        if kind == "keyword":
+        if kind == "unresolved":
+            prompt = f"Remove the unresolved trigger reference {trigger_id}? The routine and its tasks will be kept."
+        elif kind == "keyword":
             trigger = self.event_trigger_store.get(trigger_id)
             detail = trigger.filters.get("phrase", "") if trigger else "this match"
             prompt = f'Remove the Keyword / Phrase trigger "{detail}" but keep the routine?'
@@ -6581,7 +6606,13 @@ class AutomationPage(QWidget):
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
-            if kind in {"event", "keyword"}:
+            if kind == "unresolved":
+                current = self.routine_store.get(routine.routine_id)
+                if current is None or (trigger_id, "unresolved", None) not in self._routine_trigger_links(current):
+                    self.select_routine(routine.routine_id)
+                    return
+                self.routine_store.unlink_trigger(routine.routine_id, trigger_id)
+            elif kind in {"event", "keyword"}:
                 self.event_trigger_store.delete(trigger_id)
             elif kind == "core":
                 self.core_trigger_store.delete(trigger_id)

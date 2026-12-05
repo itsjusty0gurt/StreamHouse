@@ -2,9 +2,9 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
-from products.hub.twitch.automation_triggers import TwitchEventAutomationTrigger
+from products.hub.twitch.automation_triggers import TwitchEventAutomationTrigger, twitch_trigger_display_name
 from products.hub.ui.automation_page import TwitchEventTriggerDialog
 
 
@@ -28,8 +28,11 @@ def test_moderation_trigger_editor_uses_friendly_user_and_status_filters() -> No
     dialog.show()
     app.processEvents()
 
-    assert not dialog.event_type_combo.isEnabled()
-    assert dialog.event_type_combo.currentData() == "channel.unban_request.resolve"
+    assert dialog.event_type_combo is None
+    assert dialog.findChild(QLabel, "fixedTriggerEvent").text() == twitch_trigger_display_name(
+        trigger.event_type, menu=True,
+    )
+    assert dialog.values()["event_type"] == "channel.unban_request.resolve"
     assert dialog.user_filter_edit.isVisible()
     assert dialog.status_filter_combo.isVisible()
     assert dialog.user_filter_edit.text() == "viewer"

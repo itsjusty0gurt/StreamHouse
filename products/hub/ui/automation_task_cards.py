@@ -130,6 +130,7 @@ class TriggerCardContent:
     family: str
     enabled: bool = True
     issues: tuple[str, ...] = ()
+    status: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,10 +234,11 @@ class TriggerCardWidget(QFrame):
         self.warning_label.setToolTip("\n".join(content.issues))
         self.warning_label.setVisible(bool(content.issues))
         row.addWidget(self.warning_label)
-        self.state_label = QLabel("Disabled", self)
+        status = content.status or ("" if content.enabled else "Disabled")
+        self.state_label = QLabel(status, self)
         self.state_label.setObjectName("automationTriggerState")
         self.state_label.setStyleSheet("color:#85858f; font-size:10px;")
-        self.state_label.setVisible(not content.enabled)
+        self.state_label.setVisible(bool(status))
         row.addWidget(self.state_label)
         outer.addLayout(row, 1)
 
@@ -244,7 +246,7 @@ class TriggerCardWidget(QFrame):
         if not content.enabled:
             details.append("Disabled")
         self.setToolTip("\n".join(value for value in details if value) or "Ready")
-        state = "disabled" if not content.enabled else "enabled"
+        state = status.lower() or "enabled"
         attention = ", needs attention" if content.issues else ""
         self.setAccessibleName(
             f"{content.title}, {content.summary}, {state}{attention}"

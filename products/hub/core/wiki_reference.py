@@ -950,6 +950,7 @@ def _getting_started_entries() -> tuple[WikiEntry, ...]:
                     "Where to work",
                     (
                         "Automation — build Routines from Triggers and Tasks.",
+                        "An unresolved trigger card is a saved link without a loaded definition. Existing triggers still work; Remove Trigger unlinks only the selected reference after confirmation.",
                         "Variables and Variable Picker — find live values and insert canonical placeholders.",
                         "In fields with a Variable Picker, type { to see suggestions. Use Enter, Tab, or a click to insert; Escape dismisses them.",
                         "Automation → Commands — manage chat commands and their linked routines.",

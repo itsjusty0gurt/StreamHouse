@@ -64,6 +64,22 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
+**Unresolved Automation trigger visibility — awaiting acceptance.** Routines
+now count and show every saved trigger link. An unresolved link has no loaded
+definition; a known trigger whose provider is disabled or unavailable remains
+a separate state. Remove Trigger can explicitly unlink a selected unresolved
+reference after confirmation. Nothing is pruned, restored, or relinked on
+load, and valid trigger execution is unchanged. Existing Twitch and OBS event
+editors show their fixed event as a heading instead of a disabled selector.
+Historical evidence identifies all four previously audited orphan links in
+quarantined Twitch stores. The archived files use the same schema version as
+the live store; current validation can read three archives with today's
+routine links, and rejects the fourth for a separate unlinked entry. This
+does not establish the original failure of each historical validation.
+Scoped regression passed 145 tests and 29 subtests, including MainWindow
+trigger dispatch and Backup coverage. Changed Python files compiled and
+`git diff --check` passed. The full suite was not rerun for this UI change.
+
 **2026-12-03 — Twitch final acceptance preparation.** Passes 1–4 and the
 credential retention, Chat Send, bot transport, and Qt ownership corrections
 are integrated. The latest production-code gate passed uninterrupted

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QComboBox
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel
 
 from products.hub.automation.routines import RoutineStore
 from products.hub.obs_service.triggers import (
@@ -132,12 +132,14 @@ class ObsTriggerDialogTests(unittest.TestCase):
                 obs_service=FakeObsService(),
             )
 
-            self.assertFalse(dialog.event_combo.isEnabled())
+            self.assertIsNone(dialog.event_combo)
+            heading = dialog.findChild(QLabel, "fixedTriggerEvent")
+            self.assertEqual(heading.text(), "Scene Changed")
             self.assertEqual(
-                dialog.event_combo.currentData(),
+                dialog.values()["event_type"],
                 "CurrentProgramSceneChanged",
             )
-            self.assertIn("fixed", dialog.event_combo.toolTip().casefold())
+            self.assertIn("fixed", heading.toolTip().casefold())
             scene = dialog.filter_widgets["sceneName"]
             self.assertTrue(scene.isEditable())
             scene.setCurrentText("Starting Soon")
