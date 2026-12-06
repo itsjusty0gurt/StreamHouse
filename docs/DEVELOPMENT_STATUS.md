@@ -64,7 +64,7 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
-**2026-12-06 — Twitch credential lifecycle diagnostics awaiting acceptance.**
+**2026-12-06 — Twitch credential lifecycle diagnostics accepted and integrated.**
 At 11:07 a.m. Edmonton time, the session log records a broadcaster channel API
 401, a queued recovery, and the broadcaster reauthorization-required warning.
 The old warning did not identify the failing stage or Twitch's reason. Later
@@ -77,9 +77,16 @@ routine successful maintenance validation remains quiet. Authentication and
 storage behavior are unchanged. Mocked tests cover both roles, restore without
 renewal, recovery failures, and stale callbacks. The focused Twitch auth,
 service, and Account tests passed (101 tests, 38 subtests) with local loopback
-access and a disposable profile. Authenticated renewal and
-restart evidence for both accounts is still outstanding; no live failure was
-forced.
+access and a disposable profile. The uninterrupted repository regression at
+`6f5f81f42796cf523ccb57b09f61658b5e112eaa` passed 2,018 tests and 551 subtests
+(exit 0; no failures, errors, skips, or native exits). That exact Windows build
+passed signed-out packaged acceptance with a fresh disposable profile: the
+Dashboard showed `Version 0.4.0-alpha — Twitch Credential Lifecycle Diagnostics`,
+both accounts showed Not connected, no credential outcome was logged, and the
+application shut down cleanly. Windows product and file versions remained
+`0.3.0-alpha`. Natural authenticated token renewal and subsequent restoration
+after a normal restart remain unverified for both roles. No live authorization
+failure was forced.
 
 **2026-12-06 — Unresolved Automation trigger visibility accepted and integrated.** Routines
 now count and show every saved trigger link. An unresolved link has no loaded
