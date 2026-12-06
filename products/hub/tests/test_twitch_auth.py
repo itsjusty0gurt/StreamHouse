@@ -214,9 +214,11 @@ class TwitchAuthServiceTests(unittest.TestCase):
         service.token = token
         service.state = TwitchAuthState.SIGNED_IN
 
-        with patch.object(Events, "emit") as emit:
+        with patch.object(Events, "emit") as emit, patch("products.hub.twitch.auth.Logger.info") as info:
             service._maintain_token(token)
 
+        info.assert_not_called()
+        client.refresh.assert_not_called()
         store.save.assert_called_once_with(token)
         emit.assert_called_once_with(
             "twitch_token_validated", account="Twitch", token=token
@@ -244,6 +246,82 @@ class TwitchAuthServiceTests(unittest.TestCase):
         emit.assert_called_once_with(
             "twitch_token_refreshed", account="Twitch", token=new
         )
+
+    def test_credential_diagnostics_record_renewal_and_later_restore_by_role(self) -> None:
+        for role, event_name in (("broadcaster", "twitch_auth_changed"), ("bot", "twitch_bot_auth_changed")):
+            with self.subTest(role=role):
+                old = TwitchToken("synthetic-old", "synthetic-grant", 1, [])
+                new = TwitchToken("synthetic-new", "synthetic-rotated", 9_999_999_999, [])
+                client = Mock()
+                client.refresh.return_value = client.validate.return_value = new
+                store = Mock()
+                store.load.return_value = new
+                service = TwitchAuthService(client, store, scopes=(), event_name=event_name)
+                service.token = old
+                with patch("products.hub.twitch.auth.Logger.info") as info:
+                    service._maintain_token(old)
+                    restarted = TwitchAuthService(client, store, scopes=(), event_name=event_name)
+                    with patch.object(restarted, "_run_async", side_effect=lambda fn, *args: fn(*args)):
+                        restarted.restore()
+                client.refresh.assert_called_once_with(old)
+                self.assertEqual(store.save.call_args_list, [call(new), call(new)])
+                self.assertEqual(info.call_args_list, [
+                    call(f"Twitch token renewal ({role}): renewed credentials validated and saved.", source="TWITCH"),
+                    call(f"Twitch saved credential restoration ({role}): existing credentials validated and saved; no renewal.", source="TWITCH"),
+                ])
+
+    def test_credential_diagnostics_distinguish_recovery_failure_stages(self) -> None:
+        for stage, expected in (
+            ("refresh", "refresh request did not authorize the session; reauthorization required"),
+            ("validate", "replacement validation did not authorize the session; reauthorization required"),
+            ("save", "replacement validated; save failed"),
+            ("stale", None),
+            ("success", "renewed credentials validated and saved"),
+        ):
+            with self.subTest(stage=stage):
+                old = TwitchToken("synthetic-old", "synthetic-grant", 1, [])
+                new = TwitchToken("synthetic-new", "synthetic-rotated", 99, [])
+                client, store = Mock(), Mock()
+                client.refresh.return_value = client.validate.return_value = new
+                service = TwitchAuthService(client, store)
+                service.token = old
+                if stage in ("refresh", "validate"):
+                    getattr(client, stage).side_effect = HTTPError(
+                        "https://example.invalid/", 401, "synthetic sensitive response", {}, None,
+                    )
+                elif stage == "save":
+                    store.save.side_effect = OSError("synthetic sensitive storage detail")
+                elif stage == "stale":
+                    def validate_then_sign_out(token):
+                        service.sign_out()
+                        return token
+                    client.validate.side_effect = validate_then_sign_out
+                with patch("products.hub.twitch.auth.Logger.info") as info:
+                    result = service.recover_unauthorized_and_wait(old)
+                self.assertIs(result, new if stage == "success" else None)
+                if expected is None:
+                    info.assert_not_called()
+                    store.save.assert_not_called()
+                else:
+                    info.assert_called_once_with(f"Twitch authorization recovery (broadcaster): {expected}.", source="TWITCH")
+
+    def test_credential_diagnostics_do_not_call_a_saved_pending_replacement_validated(self) -> None:
+        old = TwitchToken("synthetic-old", "synthetic-grant", 1, [], user_id="test-id")
+        new = TwitchToken("synthetic-new", "synthetic-rotated", 99, [], user_id="test-id")
+        client, store = Mock(), Mock()
+        client.refresh.return_value = new
+        client.validate.side_effect = [URLError("synthetic transport detail"), new]
+        service = TwitchAuthService(client, store, scopes=(), event_name="twitch_bot_auth_changed")
+        service.token = old
+        with patch("products.hub.twitch.auth.Logger.info") as info:
+            service._maintain_token(old)
+            self.assertIsNone(service.token)
+            service._validate_saved(new)
+        self.assertIs(service.token, new)
+        self.assertEqual(info.call_args_list, [
+            call("Twitch token renewal (bot): replacement received and saved; validation deferred.", source="TWITCH"),
+            call("Twitch pending credential retry (bot): existing credentials validated and saved; no renewal.", source="TWITCH"),
+        ])
 
     def test_duplicate_signed_in_state_is_idempotent(self) -> None:
         service = TwitchAuthService(client=Mock(), store=Mock())

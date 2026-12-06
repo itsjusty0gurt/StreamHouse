@@ -38,6 +38,13 @@ For the outstanding Hub 0.4 live checks, see the
   and is not used. Successful validation or reauthorization replaces the
   stored credentials; it never acts on the other account. A rotated grant can
   be retained for later validation without being used for Twitch requests yet.
+- Session logs identify broadcaster and bot renewal separately from 401 recovery
+  and saved-credential restoration. `renewed credentials validated and saved`
+  means Twitch supplied a replacement, validation succeeded, and Hub completed
+  its protected-store write. A replacement saved while validation is deferred
+  is not yet usable; a later pending-credential retry is logged separately.
+  Successful periodic validation of an unchanged token stays quiet. These lines
+  contain no account names, tokens, request data, or upstream error text.
 - Broadcaster and optional bot setup is presented under **Twitch > Account**.
   The page uses these module-owned auth services, shows each identity and
   connection state independently, and loads profile images through the existing

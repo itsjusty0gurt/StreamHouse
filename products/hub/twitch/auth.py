@@ -279,6 +279,7 @@ class TwitchAuthService:
 
         with self._token_refresh_lock, self._session_lock:
             if self._session_is_current(self._generation, rejected_token):
+                self._log_credential_outcome("authorization recovery", "retry returned 401; reauthorization required")
                 self._require_authorization()
 
     def sign_out(self) -> None:
@@ -342,6 +343,7 @@ class TwitchAuthService:
             if not self._session_is_current(generation, active):
                 return None
         candidate = token
+        stage = "existing token validation"
         try:
             if not refresh_due:
                 try:
@@ -351,9 +353,12 @@ class TwitchAuthService:
                         raise
                     rejected = refresh_due = True
             if refresh_due:
+                stage = "refresh grant check"
                 if not token.refresh_token:
                     raise _AuthorizationRejected("No refresh grant is available.")
+                stage = "refresh request"
                 candidate = self.client.refresh(token)
+                stage = "replacement validation"
                 validated = self.client.validate(candidate)
             if token.user_id and validated.user_id != token.user_id:
                 raise _AuthorizationRejected("Twitch validated a different user.")
@@ -364,27 +369,42 @@ class TwitchAuthService:
             with self._session_lock:
                 if not self._session_is_current(generation, active):
                     return None
+                operation = "authorization recovery" if rejected else "token renewal"
                 if isinstance(error, _AuthorizationRejected) or (
                     isinstance(error, HTTPError) and error.code == 401
                 ):
+                    if refresh_due:
+                        self._log_credential_outcome(operation, f"{stage} did not authorize the session; reauthorization required")
                     self._require_authorization()
                     return None
                 if candidate is not token and token.user_id and candidate.user_id == token.user_id:
                     try:
                         self.store.save(candidate)
                     except _AUTH_FAILURES:
-                        Logger.warning("Could not save renewed Twitch credentials.", source="TWITCH")
+                        self._log_credential_outcome(operation, "replacement received; validation deferred and save failed")
+                    else:
+                        self._log_credential_outcome(operation, "replacement received and saved; validation deferred")
+                elif refresh_due:
+                    self._log_credential_outcome(operation, f"{stage} could not complete; will retry")
                 self._defer_validation(candidate, active, rejected or candidate is not token)
             return None
 
         with self._session_lock:
             if not self._session_is_current(generation, active):
                 return None
+            operation = "authorization recovery" if rejected else "token renewal"
             try:
                 self.store.save(validated)
             except _AUTH_FAILURES:
+                if refresh_due:
+                    self._log_credential_outcome(operation, "replacement validated; save failed")
                 self._defer_validation(validated, active, rejected or refresh_due)
                 return None
+            if refresh_due:
+                self._log_credential_outcome(operation, "renewed credentials validated and saved")
+            elif active is None:
+                operation = "pending credential retry" if self._pending_token is token else "saved credential restoration"
+                self._log_credential_outcome(operation, "existing credentials validated and saved; no renewal")
             self.token, self._pending_token = validated, None
             if active is None:
                 missing_scopes = set(self.scopes) - set(validated.scopes)
@@ -402,6 +422,12 @@ class TwitchAuthService:
                     token=validated,
                 )
             return validated
+
+    def _log_credential_outcome(self, operation: str, outcome: str) -> None:
+        # Callers supply fixed diagnostic text, never identities, credentials,
+        # request details, or upstream error messages.
+        role = "bot" if self.event_name == "twitch_bot_auth_changed" else "broadcaster"
+        Logger.info(f"Twitch {operation} ({role}): {outcome}.", source="TWITCH")
 
     def _defer_validation(
         self, token: TwitchToken, active: TwitchToken | None, suspend: bool,
