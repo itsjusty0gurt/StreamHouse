@@ -64,7 +64,7 @@ Live), final Twitch functional acceptance and feature freeze, then OBS
 development review. The final Twitch feature freeze and OBS development review
 have not started.
 
-**Unresolved Automation trigger visibility — awaiting acceptance.** Routines
+**2026-12-06 — Unresolved Automation trigger visibility accepted and integrated.** Routines
 now count and show every saved trigger link. An unresolved link has no loaded
 definition; a known trigger whose provider is disabled or unavailable remains
 a separate state. Remove Trigger can explicitly unlink a selected unresolved
@@ -76,9 +76,27 @@ quarantined Twitch stores. The archived files use the same schema version as
 the live store; current validation can read three archives with today's
 routine links, and rejects the fourth for a separate unlinked entry. This
 does not establish the original failure of each historical validation.
-Scoped regression passed 145 tests and 29 subtests, including MainWindow
-trigger dispatch and Backup coverage. Changed Python files compiled and
-`git diff --check` passed. The full suite was not rerun for this UI change.
+The original scoped regression passed 145 tests and 29 subtests. The first
+acceptance gate found one regression: the OBS card builder no longer returned
+its provider-unavailable warning directly, although the list still showed it.
+`11a26766af766f6b94799b12430604ba40100561` restores the builder contract and
+keeps one warning in the list. The original failing assertion was unchanged.
+Focused correction validation passed 34 tests and 6 subtests. The first
+correction run stopped after 550 passes with `0xC0000005` constructing the
+Twitch Account Qt network manager, after the corrected OBS test passed. The
+adjacent test pair passed on both unchanged Develop and the feature checkout.
+One uninterrupted retry passed **2,015 tests and 544 subtests**, exit 0;
+compilation and `git diff --check` passed. The historical native crash cause
+remains unconfirmed.
+
+Signed-out packaged acceptance used a disposable profile only. Cancel kept
+all four links, and confirming a single synthetic unlink reduced the count
+to three and persisted after restart. The saved routine ID, tasks, valid
+trigger definitions, other routines, queues, and module settings were
+preserved. On the rebuilt package from `11a2676`, the OBS card showed one
+Unavailable badge, the unresolved card remained distinct, and both fixed
+event headings and clean shutdown were verified. No production data or
+authenticated Twitch behavior was changed or tested.
 
 **2026-12-03 — Twitch final acceptance preparation.** Passes 1–4 and the
 credential retention, Chat Send, bot transport, and Qt ownership corrections
