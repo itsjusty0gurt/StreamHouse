@@ -256,8 +256,9 @@ This roadmap expresses direction, not release promises or dates.
 ### Approved Hub 0.4 Twitch completion order
 
 The Twitch work and accepted stabilization on this roadmap are complete for
-0.4. The Twitch feature freeze took effect on 2026-12-06; it closes feature
-scope, not outstanding release qualification or confirmed bug triage.
+0.4. The Twitch feature freeze took effect on 2026-12-06 and was suspended on
+2026-12-07 for the live hang and Twitch trigger data-integrity investigation.
+Release promotion and OBS development are on hold; this does not reopen feature scope.
 Core Automation Passes 1, 2A and 2B and Twitch Automation Pass 1 (triggers
 and contextual Variables) are integrated.
 
@@ -288,7 +289,7 @@ and contextual Variables) are integrated.
    The Pass 4 integration run did not pass. Later integrated gates passed;
    the historical native crash remains separately tracked. The maintainer
    confirmed live Stream Information updates and conflict handling.
-5. **Final Twitch functional acceptance and freeze — complete:** see the
+5. **Final Twitch functional acceptance recorded; freeze suspended:** see the
    [permanent acceptance runbook](hub/twitch-final-acceptance.md) for live
    results, automated evidence, known limitations, and explicit deferrals.
 6. **OBS development review — on hold:** requires separate maintainer direction.

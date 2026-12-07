@@ -1,6 +1,10 @@
 # Hub 0.4 Twitch final acceptance runbook
 
-**Status: Twitch 0.4 feature freeze declared on 2026-12-06.**
+**Status: Twitch 0.4 feature freeze suspended on 2026-12-07.** The live hang
+and Twitch trigger data-integrity blocker are tracked in
+[Development Status](../DEVELOPMENT_STATUS.md#active-development-focus).
+Prior acceptance evidence remains valid for what it exercised. Do not promote
+a release or start OBS development while the blocker is open.
 Passes 1–4 are integrated. Previous signed-out Windows acceptance covers
 Automation editing and warnings, Engagement and Activity Feed, Stream
 Information and Live dock layout, and the credential, Chat Send, and bot
@@ -77,10 +81,10 @@ Automated and signed-out results are not live receipts. See
   changes through the freeze are documentation only. No live action was
   performed for this review.
 
-No confirmed Twitch defect blocks the freeze. The evidence gaps below are
-explicitly deferred, not passed. Feature scope is closed for 0.4; confirmed
-stabilization defects can still be triaged. This is not a release sign-off,
-and it does not start OBS development. Historical native `0xC0000005`, audio
+No confirmed Twitch defect blocked the December 6 freeze decision; the
+December 7 incident supersedes that decision. The older evidence gaps below
+remain deferred, not passed, and are distinct from the critical data-integrity
+blocker. This is not a release sign-off. Historical native `0xC0000005`, audio
 responsiveness, and mixed-DPI resizing remain separate stabilization items.
 
 For any additional checks, use the isolated Windows package whose Dashboard shows

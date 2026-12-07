@@ -29,9 +29,9 @@
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
 8. **0.4 scope:** Twitch Passes 1–4 and the accepted stabilization work are
-   integrated. The Twitch feature freeze is in effect as of 2026-12-06.
-   Track stabilization and deferred validation separately; OBS development
-   remains on hold. The public Alpha release checklist is still separate.
+   integrated. The Twitch feature freeze is suspended as of 2026-12-07
+   pending the live hang and trigger data-integrity investigation. OBS
+   development and release promotion remain on hold.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
    [architecture](ARCHITECTURE.md), [0.3 foundation](architecture/hub-0.3-foundation.md),
    [implementation map](architecture/overview.md), and
@@ -50,6 +50,32 @@
 | Latest published Hub tag | `v0.2.1-alpha` at `b1c25a21ef34de8029d6216eb96c47274c2a4c58` |
 
 ## Active development focus
+
+**2026-12-07 — Critical release blocker: live hang and Twitch trigger data integrity.**
+The installed `0.2.1-alpha` instance briefly opened the newer streaming profile
+on December 6 at 17:24:07 Edmonton time. It rejected valid v4 trigger data that
+contained event types it did not support and moved the primary and backup into
+quarantine. Offline replay with the 0.2.1-alpha validator and preserved routine
+links reproduced both moves byte-for-byte. The affected live snapshot contained
+20 definitions associated with 19 routines; the backup contained 21 definitions.
+A later automatic backup recorded zero Twitch definitions and 20 unresolved
+dependencies. The December 7 repaired primary contains 18 definitions and
+validates against the repaired routines; it is not a recovery of the old IDs.
+One archived Keyword / Phrase definition still has a saved routine reference
+but is absent from the repaired primary. It was left untouched.
+Earlier unresolved-trigger incidents used the same quarantine mechanism, but
+the initiating cause of each older incident is not established.
+
+Windows recorded a separate AppHangB1 for the root `dist` build from
+`3e91cc66ad0cee44ea157f41c86e9a9178202e80` on December 7 around 08:41:45 Edmonton
+time. No stack or exception proves the hang cause. The earlier quarantine
+predates the hang; there is no evidence the hang caused that quarantine.
+Both original December 7 session logs were nonempty; the support export's
+warning/error/critical-only filter emitted empty entries for them. A local
+evidence snapshot preserves the bundle, originals, archived trigger files,
+backups, executable, and Windows event metadata. No production recovery,
+implementation change, or rebuild was performed. Keep the Twitch freeze,
+release promotion, and OBS development suspended pending the blocker review.
 
 **2026-12-06 — Hub 0.4 Twitch feature freeze declared.** The approved
 [roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
@@ -1431,10 +1457,10 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Keep Twitch feature scope frozen for 0.4. Use the
-   [reconciled runbook](hub/twitch-final-acceptance.md) for any optional follow-up
-   and keep unrelated stabilization separate. Do not start OBS development
-   without separate maintainer direction.
+1. Resolve the Twitch trigger data-integrity release blocker and investigate
+   the reproduced Windows hang record before resuming the Twitch feature
+   freeze or release promotion. Preserve the accepted feature scope and
+   [runbook evidence](hub/twitch-final-acceptance.md). Do not start OBS development.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those
