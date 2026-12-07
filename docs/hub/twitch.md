@@ -4,7 +4,7 @@ Streamhouse Hub uses Twitch's current Helix and EventSub APIs rather than IRC.
 Product-facing naming and
 dependencies are defined in the
 [Streamhouse product-family reference](../architecture/product-family.md).
-For the outstanding Hub 0.4 live checks, see the
+For Hub 0.4 freeze status, live evidence, and deferred checks, see the
 [Twitch final acceptance runbook](twitch-final-acceptance.md).
 
 ## Authentication
@@ -398,8 +398,9 @@ schedule can show whether another Snooze is available, but cannot identify
 the earlier write or recover a manual-ad cooldown. Check Twitch Creator
 Dashboard after an uncertain result; do not restart just to retry. No ad
 safety state is stored on disk. The integrated changes passed mocked
-regression tests and packaged offline acceptance. Authenticated live
-behavior, including real Snooze and Run Ads requests, remains unverified.
+regression tests and packaged offline acceptance. The maintainer later
+confirmed real Snooze and Run Ads operations; exact cooldown and EventSub
+timing variants remain deferred. See the [acceptance runbook](twitch-final-acceptance.md).
 
 Hub validates ad responses before updating restrictions. A commercial
 acknowledgement without a usable cooldown keeps the conservative Run Ads
@@ -660,8 +661,8 @@ acceptance passed on the isolated Windows build from
 `95b3b241cd4e9eb7d56d0555e88449f0000d48e0` (product and file version
 `0.3.0-alpha`). Final integration passed 224 focused tests and 39 subtests,
 and 1,822 full-suite tests and 486 subtests in one uninterrupted run.
-Authenticated live Poll and Prediction operations remain unverified. No live
-Twitch writes were performed. The historical native Qt crash remains unresolved.
+The maintainer later confirmed live Poll and Prediction flows, without
+establishing every Automation variant. The historical native Qt crash remains unresolved.
 
 ## General-purpose Twitch Automation (Pass 2B)
 
@@ -669,8 +670,9 @@ Use **Automation → Add Task → Twitch**. The 15 additions bring Twitch to 39
 executable tasks. Categories are Chat, Moderation, Stream, Users, Clips, Raids,
 Channel Points, Ads, Polls, Predictions, Hype Train, and Utilities. Existing
 task IDs and saved configuration are unchanged. Status: **merged into
-`develop`; manual offline acceptance passed**. Authenticated live operations
-remain unverified; no live Twitch writes were performed.
+`develop`; manual offline acceptance passed**. Clip creation was later
+confirmed live; the Automation entry point and other unobserved write
+variants are deferred in the [acceptance runbook](twitch-final-acceptance.md).
 
 | Category | Task ID | Inputs and behavior | Main account scope |
 | --- | --- | --- | --- |
@@ -844,11 +846,11 @@ saved Channel Information page still opens separately.
 Signed-out testing cannot populate the published card or editor. Mocked tests cover the artwork
 fallback, populated drafts, dropdown placement, Enter/Escape and outside
 clicks, title limits, tag cards, stale responses, and write outcomes.
-Authenticated broadcaster access, live Helix reads and category search,
-artwork delivery, EventSub reconciliation, and writes with read-back remain
-unverified. Pass 4 was integrated under a one-time exception for a native
-test crash reproduced on the prior baseline; the final full suite did not
-pass. See [Development Status](../DEVELOPMENT_STATUS.md).
+The maintainer later confirmed live Stream Information updates and conflict
+handling; this does not establish every field or reconciliation variant.
+Pass 4 was integrated under a one-time exception for a native test crash on
+the prior baseline. That full run did not pass; later integrated gates did.
+See [Development Status](../DEVELOPMENT_STATUS.md).
 
 ### Stream overview
 
@@ -896,8 +898,8 @@ offline acceptance passed on the isolated Windows build from
 `fafef1662b600c722caa6d186dae6a3e22d648be` (product and file version
 `0.3.0-alpha`). Final integration passed 267 focused tests and 39 subtests,
 then 1,946 full-suite tests and 518 subtests in one uninterrupted run.
-Authenticated Twitch behavior remains unverified. No live Twitch writes
-were performed.
+The maintainer later confirmed live Poll and Prediction testing. Active Hype
+Train eligibility and unobserved variants remain deferred.
 
 **Offline checklist:** in a fresh PowerShell session, set
 `$env:STREAMHOUSE_DATA_DIR = Join-Path $env:TEMP ("Streamhouse-Pass3-" + [guid]::NewGuid())`,
@@ -908,8 +910,9 @@ management controls. Confirm there are no Hype Train write controls. Check
 the three new Activity Feed filters, navigate away and back, then close and
 reopen with the same disposable folder. Do not sign in or perform live
 writes for this checklist. Mocked regressions cover populated states,
-confirmed writes and errors, EventSub updates, and feed entries; actual
-Twitch eligibility, delivery, and live actions remain unverified.
+confirmed writes and errors, EventSub updates, and feed entries. The
+[acceptance runbook](twitch-final-acceptance.md) separates those results from
+live evidence.
 
 ### Raids
 

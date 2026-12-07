@@ -255,39 +255,43 @@ This roadmap expresses direction, not release promises or dates.
 
 ### Approved Hub 0.4 Twitch completion order
 
-The temporary stabilization-only feature freeze is lifted for this roadmap.
-Core Automation Passes 1, 2A and 2B, Twitch Automation Pass 1 (triggers and
-contextual Variables), and the current stabilization corrections are complete.
+The Twitch work and accepted stabilization on this roadmap are complete for
+0.4. The Twitch feature freeze took effect on 2026-12-06; it closes feature
+scope, not outstanding release qualification or confirmed bug triage.
+Core Automation Passes 1, 2A and 2B and Twitch Automation Pass 1 (triggers
+and contextual Variables) are integrated.
 
 1. **Twitch Automation Pass 2A — complete and merged:** create, end and look
    up Polls; create, lock, resolve, cancel and look up Predictions. Offline
-   acceptance passed; authenticated live operations remain unverified.
+   acceptance passed; live Poll and Prediction flows are maintainer-confirmed,
+   without claiming every Automation operation was exercised.
 2. **Twitch Automation Pass 2B — complete and merged:** Send
    Announcement, Create Clip, Start Raid, Cancel Raid, Change Chat Settings,
    Clear Chat, Update Stream Tags, Update Stream Language, Update Content
    Classification, Manage Moderator, Manage VIP, Enable/Disable Channel Point
    Reward, Pause/Resume Channel Point Reward, Set Shield Mode, and Get Hype
    Train Status. Reward creation/deletion remain in dedicated management controls.
-   Manual offline acceptance passed; authenticated live writes remain unverified.
+   Manual offline acceptance passed. Clip creation was confirmed live; the
+   exact Automation invocation and other unobserved write variants are deferred.
 3. **Twitch Pass 3 — Engagement (complete and merged):** a
    Twitch page for Polls, Predictions, and Hype Train monitoring. The page
    shares Twitch services with Automation, uses Helix and EventSub, and
    projects lifecycle events (not routine progress) into Activity Feed.
-   Manual offline acceptance passed; authenticated Twitch behavior remains
-   unverified.
+   Manual offline acceptance passed. Polls and Predictions were confirmed live;
+   active Hype Train eligibility remains deferred.
 4. **Twitch Pass 4 — Stream Information (signed-out accepted and merged):**
    a Core Live panel for title, category, tags, language and content classification
    using platform contributions designed to admit YouTube and Kick later.
    This is live information, separate from persistent Channel Information.
    The user authorized integration despite an interrupted full regression run
    after the same native teardown crash reproduced on the untouched baseline.
-   The full regression gate did not pass; authenticated Twitch verification
-   and native crash stabilization remain separate.
-5. **Final Twitch functional acceptance:** verify the completed module, fix
-   demonstrated defects, document limits, then freeze Twitch features for 0.4.
-   Use the [final acceptance runbook](hub/twitch-final-acceptance.md);
-   preparation does not count as authenticated acceptance or a freeze.
-6. **OBS development review:** begins only after Twitch completion.
+   The Pass 4 integration run did not pass. Later integrated gates passed;
+   the historical native crash remains separately tracked. The maintainer
+   confirmed live Stream Information updates and conflict handling.
+5. **Final Twitch functional acceptance and freeze — complete:** see the
+   [permanent acceptance runbook](hub/twitch-final-acceptance.md) for live
+   results, automated evidence, known limitations, and explicit deferrals.
+6. **OBS development review — on hold:** requires separate maintainer direction.
 
 See [Development Status](DEVELOPMENT_STATUS.md) for the current position and
 [Twitch documentation](hub/twitch.md) for shipped and planned capabilities.

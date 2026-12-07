@@ -28,12 +28,10 @@
    authorization, recovery, and independent disconnect controls.
 7. **Release blockers:** the accepted 0.3 blockers are cleared. Current release
    preparation is limited to metadata, notes, focused validation, and packaging.
-8. **Next 0.4 step:** Twitch Automation Passes 2A and 2B are accepted and
-   integrated. Pass 3 (Engagement) passed manual offline acceptance and is
-   integrated. Pass 4 (Stream Information) passed signed-out packaged
-   acceptance and is integrated under a one-time full-test-gate exception.
-   Separately, tag and publish `v0.3.0-alpha` only
-   after completing the release and upgrade checklist on the exact release commit.
+8. **0.4 scope:** Twitch Passes 1–4 and the accepted stabilization work are
+   integrated. The Twitch feature freeze is in effect as of 2026-12-06.
+   Track stabilization and deferred validation separately; OBS development
+   remains on hold. The public Alpha release checklist is still separate.
 9. **Read next:** [master reference](STREAMHOUSE_MASTER_REFERENCE.md),
    [architecture](ARCHITECTURE.md), [0.3 foundation](architecture/hub-0.3-foundation.md),
    [implementation map](architecture/overview.md), and
@@ -53,16 +51,14 @@
 
 ## Active development focus
 
-**Hub 0.4 Twitch feature development has resumed.** The approved
-[remaining roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
-supersedes the temporary stabilization-only freeze. Core Automation Passes
-1, 2A and 2B, Twitch Automation Pass 1, and the current stabilization
-corrections preceded this work. The order is Twitch Automation Pass 2A
-(Polls/Predictions), Pass 2B (general-purpose tasks), Pass 3 (Engagement and
-Activity Feed), Pass 4 (platform-contributed Stream Information in Core
-Live), final Twitch functional acceptance and feature freeze, then OBS
-development review. The final Twitch feature freeze and OBS development review
-have not started.
+**2026-12-06 — Hub 0.4 Twitch feature freeze declared.** The approved
+[roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
+is complete through Twitch acceptance and freeze. No confirmed Twitch defect
+blocks the freeze. The [permanent runbook](hub/twitch-final-acceptance.md)
+records the remaining live gaps and explicit deferrals. The targeted freeze
+check passed 157 tests and 73 subtests, and the latest production gate passed
+2,018 tests and 551 subtests. This is not a release sign-off or authorization
+to begin OBS development.
 
 **2026-12-06 — Twitch credential lifecycle diagnostics accepted and integrated.**
 At 11:07 a.m. Edmonton time, the session log records a broadcaster channel API
@@ -99,12 +95,12 @@ delivery, and two Daily Yogurt redemption-to-Counter credits. The maintainer
 separately confirmed manual Chat Send, bot sign-out and reauthorization,
 Stream Information updates and conflict handling, Polls and Predictions,
 Snooze and Run Ads, and clip creation. These results are not an exhaustive
-matrix of variants. No confirmed Twitch defect in this evidence blocks the
-freeze; the remaining decision is whether to require direct evidence for
-broadcaster EventSub continuity during a bot change or a representative
-Automation Twitch write, and to approve deferrals for other uncovered cases.
-See the [reconciled runbook](hub/twitch-final-acceptance.md). The feature freeze
-has not been declared and OBS development has not started.
+matrix of variants. Automated regressions cover broadcaster EventSub continuity
+during bot changes and Twitch task/service sender routing. In live logs,
+neither uninterrupted broadcaster EventSub across an exact bot change nor
+the attribution of a confirmed bot write to a specific routine could be
+established. Both exact checks are deferred for 0.4, not marked as live passes.
+See the [reconciled runbook](hub/twitch-final-acceptance.md).
 
 **2026-12-06 — Unresolved Automation trigger visibility accepted and integrated.** Routines
 now count and show every saved trigger link. An unresolved link has no loaded
@@ -1435,11 +1431,10 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Review the [reconciled Twitch acceptance runbook](hub/twitch-final-acceptance.md).
-   Reuse completed acceptance, decide whether the remaining targeted checks
-   are required, and explicitly approve any deferrals before declaring the
-   Twitch freeze. Track the historical native Qt crash separately. Do not
-   begin OBS review before the freeze decision.
+1. Keep Twitch feature scope frozen for 0.4. Use the
+   [reconciled runbook](hub/twitch-final-acceptance.md) for any optional follow-up
+   and keep unrelated stabilization separate. Do not start OBS development
+   without separate maintainer direction.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those

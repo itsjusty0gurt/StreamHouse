@@ -1,6 +1,6 @@
 # Hub 0.4 Twitch final acceptance runbook
 
-**Status: representative live acceptance recorded; freeze decision pending.**
+**Status: Twitch 0.4 feature freeze declared on 2026-12-06.**
 Passes 1–4 are integrated. Previous signed-out Windows acceptance covers
 Automation editing and warnings, Engagement and Activity Feed, Stream
 Information and Live dock layout, and the credential, Chat Send, and bot
@@ -40,11 +40,48 @@ Automated and signed-out results are not live receipts. See
   UI/Automation variant, every Poll or Prediction terminal state, precise ad
   cooldown or EventSub timing, or clip publication/availability.
 
-No confirmed Twitch product defect in this evidence requires another fix
-before the freeze. The remaining gate is the maintainer's decision on the
-targeted gaps and proposed deferrals below. No freeze is declared here.
-Native Qt instability and other non-Twitch stabilization items remain
-separately tracked.
+## Freeze evidence and disposition
+
+- **Broadcaster EventSub continuity during a bot change — automated pass;
+  exact live correlation deferred.** The December 5 activity recovery ran
+  from 00:48:56 to 00:49:00 Edmonton time and was not contemporaneous with a
+  bot auth change. A December 6 session logged bot auth changes and Chat
+  connections, but those markers do not prove the broadcaster socket and
+  subscriptions stayed continuously active through a particular bot change.
+  The service regressions keep the broadcaster activity session and listener
+  intact during bot sign-out and handoffs, reject retired callbacks, and
+  verify one Automation event on the retained session; same-bot reauthorization
+  and reconnect stay on the Chat transport. Reuse the next naturally occurring
+  bot change for optional follow-up; do not force a production interruption.
+- **Representative Automation write identity — automated pass; live
+  routine attribution deferred.** At 10:00:53 Edmonton time on December 6,
+  the log confirms an outgoing bot chat write succeeded after authentication
+  recovery. That shared service message does not identify the initiating
+  routine/task, and inbound Chat or a Counter update is not a Twitch write
+  receipt. The task and service regressions cover dispatch, configured sender
+  selection, use of the bot credential and sender for the broadcaster's
+  channel, and retry isolation after a 401. A trace proving a particular
+  live routine produced one write under that sender can be added later if
+  naturally available or separately approved.
+- **Integration — verified.** `develop` contains Passes 1–4, Ad Manager
+  reliability, loopback HTTP early-close, Qt gate stabilization, credential
+  retention, async Chat Send, bot transport continuity, credential lifecycle
+  diagnostics, and unresolved trigger visibility. The earlier standalone
+  Live Session Diagnostics audit build (`00f7c7b`) is not merged: it was used
+  for evidence collection, not accepted for integration. The accepted
+  credential outcomes are in `develop` via `6f5f81f`; the older branch's
+  build-identity/source-commit startup logging is outside this freeze.
+- **Validation:** 157 focused tests and 73 subtests passed on the pre-freeze
+  `develop` baseline `9bc7aaf`. The accepted production implementation's
+  uninterrupted gate was 2,018 tests and 551 subtests at `6f5f81f`; subsequent
+  changes through the freeze are documentation only. No live action was
+  performed for this review.
+
+No confirmed Twitch defect blocks the freeze. The evidence gaps below are
+explicitly deferred, not passed. Feature scope is closed for 0.4; confirmed
+stabilization defects can still be triaged. This is not a release sign-off,
+and it does not start OBS development. Historical native `0xC0000005`, audio
+responsiveness, and mixed-DPI resizing remain separate stabilization items.
 
 For any additional checks, use the isolated Windows package whose Dashboard shows
 **Version 0.4.0-alpha — Twitch Final Acceptance**. Record its source SHA and
@@ -64,18 +101,18 @@ services when signed in; neither is a sandbox.** Sign-in and account
 lifecycle tests change authorization state even when they do not modify
 channel content; authorize them separately on test accounts only.
 
-## 1. Targeted gaps worth closing without repeating acceptance
+## Optional follow-up after the freeze — do not repeat completed acceptance
 
-- **Broadcaster continuity during a bot change:** Ask whether the completed bot
-  test also observed broadcaster EventSub stay connected and deliver an event.
-  If that was not observed and live continuity is required for the freeze,
-  capture it on the next planned test-account bot change, with a harmless
+- **Broadcaster continuity during a bot change:** Reuse existing evidence if
+  the completed bot test also observed broadcaster EventSub stay connected and
+  deliver an event. Otherwise, capture it on the next planned test-account bot
+  change, with a harmless
   event or local no-write routine. Do not disrupt a production session to
   demonstrate it. Transport isolation and retired callbacks have automated
   coverage; a normal reconnect is not the same test.
 - **Routine-based Twitch delivery:** Reuse a receipt from the maintainer if
-  available. Otherwise, if the freeze requires a live Automation write check,
-  use one separately approved benign bot Chat routine on a test channel.
+  available. Otherwise, any follow-up should use one separately approved
+  benign bot Chat routine on a test channel.
   Verify one delivery under the expected identity. Manual Chat Send and the
   observed Daily Yogurt Counter credits do not establish this write path.
 - **Read-only gaps:** If needed, sample uncovered read surfaces during normal
@@ -83,7 +120,7 @@ channel content; authorize them separately on test accounts only.
   Raid candidates and eligibility. Only confirm active features when naturally
   available. Do not create an event or start a raid to fill a read-only gap.
 
-## 2. Recommended 0.4 deferrals — pending maintainer approval
+## Explicit 0.4 deferrals
 
 - **Fault injection and rare transport transitions:** Keep forced expiry,
   invalid grants, temporary API trouble, pending callbacks, cross-account
