@@ -1,16 +1,52 @@
 # Hub 0.4 Twitch final acceptance runbook
 
-**Status: ready to schedule; authenticated acceptance is outstanding.**
+**Status: representative live acceptance recorded; freeze decision pending.**
 Passes 1–4 are integrated. Previous signed-out Windows acceptance covers
 Automation editing and warnings, Engagement and Activity Feed, Stream
 Information and Live dock layout, and the credential, Chat Send, and bot
 transport correction builds. Automated coverage includes injected credential
 failures and rotation, the asynchronous composer, socket ownership and
 retired callbacks, Ads write guards, and API and EventSub state transitions.
-This is not evidence of current authenticated delivery. See
+Automated and signed-out results are not live receipts. See
 [Development Status](../DEVELOPMENT_STATUS.md) and the [Twitch guide](twitch.md).
 
-Use the isolated Windows package whose Dashboard shows
+## Accumulated live evidence (through 2026-12-06)
+
+- **Credential lifecycle — passed for both roles.** On the Windows Credential
+  Lifecycle Diagnostics build (`6f5f81f42796cf523ccb57b09f61658b5e112eaa`),
+  the broadcaster renewed, validated, and saved at 14:45:33 and the bot at
+  15:15:33 (December 6, Edmonton time). At 17:25:18, startup on the same
+  streaming data profile logged restoration, validation, and a successful
+  save for both roles without renewal or reauthorization. Both Auth/API rows,
+  Chat, and broadcaster EventSub showed Connected. A launcher briefly opened
+  the installed copy between the two diagnostics sessions; it was closed and
+  is not counted as a diagnostics observation. No credentials were inspected
+  or compared byte-for-byte. An earlier December 6 recovery attempt reached
+  reauthorization-required; the older log does not establish the cause or
+  whether a later sign-in or recovery resolved it.
+- **Chat, EventSub and Counters — log-verified across the three session
+  audits.** Inbound Twitch Chat and clean shutdown were observed. The audits
+  verified recovery from an unexpected EventSub interruption and delivery of
+  a subsequent event, plus two Daily Yogurt redemption-to-Counter credits.
+  This is not evidence of replay of missed events, every feed or routine
+  configuration, or continuity during every bot identity change. Do not repeat
+  the recovery or Daily Yogurt checks solely for acceptance.
+- **Functional acceptance — maintainer-confirmed.** Manual Chat Send; bot
+  sign-out and reauthorization; Stream Information updates and conflict
+  handling; Polls and Predictions; Snooze and Run Ads; and clip creation were
+  reported successful. These are live functional results, not independent
+  log receipts. The report does not enumerate both manual-sender variants,
+  broadcaster EventSub continuity through the bot change, every field or
+  UI/Automation variant, every Poll or Prediction terminal state, precise ad
+  cooldown or EventSub timing, or clip publication/availability.
+
+No confirmed Twitch product defect in this evidence requires another fix
+before the freeze. The remaining gate is the maintainer's decision on the
+targeted gaps and proposed deferrals below. No freeze is declared here.
+Native Qt instability and other non-Twitch stabilization items remain
+separately tracked.
+
+For any additional checks, use the isolated Windows package whose Dashboard shows
 **Version 0.4.0-alpha — Twitch Final Acceptance**. Record its source SHA and
 create a fresh profile from a dedicated PowerShell session before launching
 the isolated executable from that session:
@@ -28,89 +64,55 @@ services when signed in; neither is a sandbox.** Sign-in and account
 lifecycle tests change authorization state even when they do not modify
 channel content; authorize them separately on test accounts only.
 
-## 1. Authenticated reads and controlled connection checks
+## 1. Targeted gaps worth closing without repeating acceptance
 
-- **Account and credentials:** Verify broadcaster-only and broadcaster-plus-bot
-  Account status, separate identities and health, and missing-scope messaging.
-  Reopen using the same disposable profile and confirm saved sign-in. In a
-  separately approved test session, observe token renewal and recovery from
-  a temporary interruption without sign-in loss or cross-account changes.
-  Confirm explicit sign-out affects only its own account. Keep forced expiry,
-  temporary API errors, confirmed invalid-grant handling, and stale
-  maintenance callbacks marked as automated-only unless actually observed
-  under controlled conditions. Never revoke production credentials to force
-  a test.
-- **Bot transport and EventSub:** With broadcaster activity connected, add,
-  replace, sign out, and reauthorize the optional test bot. Confirm only
-  bot-dependent chat changes, broadcaster activity continues, and one
-  observed event produces at most one Activity Feed entry and one matching
-  routine using a local, no-write action. On a controlled test connection
-  loss, verify recovery and delivery of a **new** event after reconnect.
-  Missed notifications are not replayed. Record a Twitch-directed handoff
-  as automated-only unless observed live. Check clean shutdown without
-  carrying old-session events into the next launch.
-- **Live and community:** Observe incoming chat, sender identities, chatters
-  and user lookup, stream status, uptime and available metrics. Observe a
-  representative stream/community/reward event where available and confirm
-  its broadcaster, context, feed filter and deduplication. Do not generate
-  a burst just to populate the feed.
-- **Read surfaces:** In Engagement, read current/latest Poll and Prediction
-  results and Hype Train status, distinguishing inactive from unavailable.
-  Check Stream Information published fields, category search and artwork,
-  and refresh with an unsaved draft. Read Ad Manager schedule and eligibility
-  and, if naturally available, observe an Ad Break Begin notification. Warnings
-  and Ads Ended are Hub timing estimates. Read Raid candidates and eligibility;
-  do not start a raid in this group.
+- **Broadcaster continuity during a bot change:** Ask whether the completed bot
+  test also observed broadcaster EventSub stay connected and deliver an event.
+  If that was not observed and live continuity is required for the freeze,
+  capture it on the next planned test-account bot change, with a harmless
+  event or local no-write routine. Do not disrupt a production session to
+  demonstrate it. Transport isolation and retired callbacks have automated
+  coverage; a normal reconnect is not the same test.
+- **Routine-based Twitch delivery:** Reuse a receipt from the maintainer if
+  available. Otherwise, if the freeze requires a live Automation write check,
+  use one separately approved benign bot Chat routine on a test channel.
+  Verify one delivery under the expected identity. Manual Chat Send and the
+  observed Daily Yogurt Counter credits do not establish this write path.
+- **Read-only gaps:** If needed, sample uncovered read surfaces during normal
+  use: Hype Train inactive/unavailable states, channel/community lookups, or
+  Raid candidates and eligibility. Only confirm active features when naturally
+  available. Do not create an event or start a raid to fill a read-only gap.
 
-## 2. Reversible settings and low-impact writes
+## 2. Recommended 0.4 deferrals — pending maintainer approval
 
-Run only with approval on the test channel. Record starting values and
-verify restoration for reversible settings. Chat messages and Polls may
-be low-impact tests but are still visible actions, not fully reversible.
-
-- **Chat Send:** Send one benign manual message as broadcaster and, if
-  configured, one separate Automation chat message as the bot. Verify actual
-  delivery and identity, ordering, and no duplicate send. During a safe
-  pending send, type an unsent draft and check that its text survives
-  completion. Check representative slash-command routing without using
-  destructive commands. Keep injected latency, rapid submit, disconnect
-  and late-callback edge cases classified as automated unless observed.
-- **Stream Information and shared tasks:** Apply deliberate changes to title,
-  category, tags, language and, if explicitly approved, content classification.
-  Read each back from Twitch and restore agreed values. Check one
-  representative Automation field update, untouched fields, and EventSub
-  refresh while retaining a draft. Refresh after tag changes; channel-update
-  notifications do not include tags.
-- **Routine and Rewards:** Try one reversible chat setting or an
-  application-owned test reward toggle with restoration. Use one controlled
-  test redemption to verify the correct Counter credit and exactly one routine
-  dispatch. Track the original Daily Yogurt scenario separately if this does
-  not exercise it. Do not replay a burst to test audio responsiveness.
-- **Polls:** Create and close or archive a disposable Poll; check result
-  read-back and lifecycle feed behavior. Use one representative Automation
-  operation alongside the UI to verify the shared service.
-
-## 3. Higher-impact operations — separate approval or explicit deferral
-
-- **Ads:** A real Snooze changes the ad schedule and can consume a snooze.
-  Run Ads may interrupt viewers. Approve each separately on an eligible test
-  broadcast. Check Twitch's confirmed result, cooldown, and any observed
-  ad-break notification. Do not provoke a live timeout or retry after one.
-  Restarting Hub loses local uncertainty and cooldown history; it does not
-  prove failure. Check Twitch before any later action. See the
+- **Fault injection and rare transport transitions:** Keep forced expiry,
+  invalid grants, temporary API trouble, pending callbacks, cross-account
+  isolation edge cases, and Twitch-directed socket handoff classified as
+  automated where covered. Do not revoke access, force an outage, or replay
+  a redemption burst on a production channel. Record any naturally observed
+  outcomes separately.
+- **Unreported variants of passed flows:** Do not repeat manual Chat Send,
+  bot sign-out/reauthorization, Stream Information changes/conflicts, Polls or
+  Predictions, commercial/Snooze actions, clip creation, or Daily Yogurt.
+  Defer a field-by-field or UI-versus-Automation matrix, pending-send stress
+  scenarios, all terminal states, active Hype Train eligibility, and exact
+  warning/end timing. A successful ad action does not verify every cooldown
+  or ad-break event; a successful clip creation test does not establish
+  publication, public availability, or the clip Automation variant.
+  Ad warnings and Ads Ended are Hub estimates. Restarting Hub loses local ad
+  uncertainty and cooldown history; it does not prove a write failed. Check
+  Twitch before a later action. See the
   [accepted 0.4 limitation](twitch.md#health-and-persistence).
-- **Predictions:** With consenting participants, plan the outcome and
-  cancellation scenarios in advance. Verify lock, explicit winning-outcome
-  selection and resolution, or cancellation on a separate Prediction.
-  These actions can affect Channel Points; do not run them as a generic smoke test.
-- **Raids, clips, and public or destructive writes:** Get separate approval
-  for a real raid, clip creation/publication, announcements or shoutouts,
-  Clear Chat, moderation and role changes, Shield Mode, and reward
-  creation/deletion. Use agreed test targets and cleanup where possible.
-  A Twitch-accepted start from the Raid page or Automation fires
-  **Raid Out Started**; only EventSub confirms raid completion. An accepted clip request is
-  not proof a clip is available. Do not use normal production chat or an
-  unsuspecting viewer for destructive checks.
+- **Other writes with audience impact:** Defer unobserved raid start/completion,
+  moderation, Clear Chat, role changes, Shield Mode, announcements, shoutouts,
+  and reward creation/deletion unless selected for a separate controlled test.
+  Do not mark these passed. A Twitch-accepted raid start from the Raid page or
+  Automation fires **Raid Out Started**; only EventSub confirms completion.
+
+If a deferred operation is selected, get separate approval before performing
+it and use agreed test accounts and targets. Record starting values and
+restoration for reversible settings. Never retry an ambiguous ad write merely
+to obtain a receipt.
 
 For each group record the build SHA, test account roles, eligibility,
 expected and observed result, and **pass / fail / not observed / not

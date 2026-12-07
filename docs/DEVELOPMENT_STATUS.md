@@ -84,9 +84,27 @@ passed signed-out packaged acceptance with a fresh disposable profile: the
 Dashboard showed `Version 0.4.0-alpha — Twitch Credential Lifecycle Diagnostics`,
 both accounts showed Not connected, no credential outcome was logged, and the
 application shut down cleanly. Windows product and file versions remained
-`0.3.0-alpha`. Natural authenticated token renewal and subsequent restoration
-after a normal restart remain unverified for both roles. No live authorization
-failure was forced.
+`0.3.0-alpha`. Authenticated credential lifecycle acceptance subsequently
+passed for both roles on December 6: each replacement was naturally renewed,
+validated and saved, and the diagnostics build subsequently restored and
+validated both saved credentials on the same streaming data profile without
+reauthorization. Account health showed connected Auth/API, Chat and broadcaster
+EventSub. See the [Twitch acceptance runbook](hub/twitch-final-acceptance.md)
+for timestamps, the intervening launcher caveat and remaining live checks.
+No authorization failure was forced.
+
+**2026-12-06 — Twitch live acceptance reconciled.** The three session audits
+verified inbound Chat, unexpected EventSub recovery with subsequent event
+delivery, and two Daily Yogurt redemption-to-Counter credits. The maintainer
+separately confirmed manual Chat Send, bot sign-out and reauthorization,
+Stream Information updates and conflict handling, Polls and Predictions,
+Snooze and Run Ads, and clip creation. These results are not an exhaustive
+matrix of variants. No confirmed Twitch defect in this evidence blocks the
+freeze; the remaining decision is whether to require direct evidence for
+broadcaster EventSub continuity during a bot change or a representative
+Automation Twitch write, and to approve deferrals for other uncovered cases.
+See the [reconciled runbook](hub/twitch-final-acceptance.md). The feature freeze
+has not been declared and OBS development has not started.
 
 **2026-12-06 — Unresolved Automation trigger visibility accepted and integrated.** Routines
 now count and show every saved trigger link. An unresolved link has no loaded
@@ -757,9 +775,10 @@ Packaged Windows offline acceptance used disposable data. Selection, filtering,
 Overview/Viewers/Settings, navigation away and back, seeded lifetime totals
 after restart, and two clean shutdowns all passed. No crash artifacts or
 lingering Hub/QtWebEngine processes were observed, and the streaming profile
-was untouched. Authenticated Twitch snapshots and the original Daily Yogurt
-redemption were not exercised. The correction has not been proven to prevent
-the exact live access violation, and the redemption's role remains unverified.
+was untouched. This offline run did not exercise authenticated Twitch snapshots
+or the original Daily Yogurt scenario. Later live audits verified two Daily
+Yogurt credits, but do not establish the redemption's role in the original
+access violation or prove that crash has been eliminated.
 Some Counters controls clipped at smaller window sizes; the separate
 layout correction is recorded below.
 
@@ -1416,11 +1435,11 @@ Reproduction/validation requirements:
 
 ## Next recommended steps
 
-1. Run the [Twitch final acceptance runbook](hub/twitch-final-acceptance.md),
-   starting with authenticated reads on a disposable profile. Record or
-   explicitly defer live operations with maintainer approval. Track the
-   historical native Qt crash separately; the Twitch freeze and OBS review
-   have not started.
+1. Review the [reconciled Twitch acceptance runbook](hub/twitch-final-acceptance.md).
+   Reuse completed acceptance, decide whether the remaining targeted checks
+   are required, and explicitly approve any deferrals before declaring the
+   Twitch freeze. Track the historical native Qt crash separately. Do not
+   begin OBS review before the freeze decision.
 2. Complete the public-Alpha release checklist against the exact release
    commit, including previous-version upgrade and installer verification.
 3. Tag and publish `v0.3.0-alpha` as a GitHub pre-release only after those
