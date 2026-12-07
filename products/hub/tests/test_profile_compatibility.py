@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from products.hub.hub_main import main
+from products.hub.core.profile_compatibility import (
+    MANIFEST_FILENAME, PROFILE_DIRECTORY, ProfileStartupBlocked, admit_profile, resolve_profile,
+)
+from shared.streamhouse_runtime.paths import bind_data_profile, user_data_root
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(root)): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.fixture
+def roots(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.delenv("STREAMHOUSE_DATA_DIR", raising=False)
+    return resolve_profile(None)
+
+
+def test_legacy_default_blocks_before_profile_or_diagnostics_are_created(roots):
+    root, legacy, _ = roots
+    legacy.mkdir()
+    (legacy / "original").write_bytes(b"untouched")
+    before = _snapshot(legacy)
+    notices = []
+    assert main(diagnostics_factory=lambda _: pytest.fail("diagnostics must not start"),
+                notice=notices.append) == 1
+    assert "staged upgrade" in notices[0]
+    assert not root.exists()
+    assert _snapshot(legacy) == before
+    assert resolve_profile(root)[2]
+
+
+def test_fresh_root_admission_and_profile_preferences_are_process_local(roots):
+    from shared.streamhouse_runtime.qt_settings import HUB_APPLICATION_NAME, streamhouse_qsettings
+
+    root, legacy, is_default = roots
+    assert root.parent.name == PROFILE_DIRECTORY and root != legacy
+    assert not root.exists()
+    admit_profile(root, legacy, is_default)
+    marker = (root / MANIFEST_FILENAME).read_bytes()
+    with bind_data_profile(root):
+        assert user_data_root() == root
+        assert "STREAMHOUSE_DATA_DIR" not in os.environ
+        assert Path(streamhouse_qsettings(HUB_APPLICATION_NAME).fileName()) == root / "hub-ui.ini"
+    admit_profile(root, legacy, is_default)
+    assert (root / MANIFEST_FILENAME).read_bytes() == marker
+    assert not legacy.exists()
+
+
+def test_explicit_unmarked_data_is_not_adopted(roots, tmp_path):
+    _, legacy, _ = roots
+    override = tmp_path / "existing"
+    override.mkdir()
+    (override / "routines.json.bak").write_bytes(b"evidence")
+    before = _snapshot(override)
+    with pytest.raises(ProfileStartupBlocked, match="staged upgrade"):
+        admit_profile(override, legacy, False)
+    assert _snapshot(override) == before
+    with pytest.raises(ProfileStartupBlocked, match="overlaps"):
+        resolve_profile(legacy / "child")
+
+
+def test_nested_profile_path_cannot_get_a_separate_writable_lock(roots):
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    nested = root / "automation" / "new-profile"
+    with pytest.raises(ProfileStartupBlocked, match="inside another Hub profile"):
+        resolve_profile(nested)
+    assert not nested.exists()
+
+
+@pytest.mark.parametrize("condition,expected", [
+    ("epoch", "epoch"), ("capability", "capabilities"), ("manifest-json", "valid JSON"),
+    ("primary-json", "valid JSON"), ("future-version", "unsupported storage version"),
+    ("backup-only", "recovery copy"), ("same-schema-event", "event type"),
+    ("missing-link", "routine links"),
+])
+def test_incompatible_or_failed_preflight_leaves_primary_and_backup_bytes(roots, condition, expected):
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    marker = root / MANIFEST_FILENAME
+    manifest = json.loads(marker.read_bytes())
+    if condition == "epoch":
+        manifest["storage_epoch"] += 1
+    if condition == "capability":
+        manifest["required_reader_capabilities"].append("future-trigger-catalog")
+    marker.write_text("{" if condition == "manifest-json" else json.dumps(manifest), encoding="utf-8")
+    store = root / "twitch/event_triggers.json"
+    store.parent.mkdir()
+    base = {"version": 4, "first_message": {"raid_suppression_enabled": True,
+            "raid_suppression_minutes": 3}, "triggers": []}
+    store.with_suffix(".json.bak").write_text(json.dumps(base), encoding="utf-8")
+    if condition != "backup-only":
+        if condition == "future-version":
+            base["version"] = 10
+        if condition in ("same-schema-event", "missing-link"):
+            base["triggers"].append({"event_type": "future.event" if condition == "same-schema-event"
+                                    else "channel.follow", "trigger_id": "t", "routine_id": "r"})
+        store.write_text("{" if condition == "primary-json" else json.dumps(base), encoding="utf-8")
+    before = _snapshot(root)
+    notices = []
+    assert main(data_root=root, diagnostics_factory=lambda _: pytest.fail("diagnostics must not start"),
+                notice=notices.append) == 1
+    assert expected in notices[0]
+    assert _snapshot(root) == before
+
+
+def test_packaged_public_legacy_resolver_cannot_find_new_default(roots):
+    # Execute only the released resolver from its actual Windows package. The
+    # old GUI would unconditionally open the real user's native QSettings.
+    exe = os.environ.get("STREAMHOUSE_LEGACY_TEST_EXE")
+    if not exe:
+        pytest.skip("Set STREAMHOUSE_LEGACY_TEST_EXE to the released 0.2.1-alpha package")
+    from PyInstaller.archive.readers import CArchiveReader
+
+    pyz = CArchiveReader(exe).open_embedded_archive("PYZ.pyz")
+    version_module = ModuleType("released_version")
+    exec(pyz.extract("products.hub.version"), version_module.__dict__)
+    assert version_module.HUB_VERSION == "0.2.1-alpha"
+    name = "shared.streamhouse_runtime.paths"
+    legacy_module = ModuleType(name)
+    exec(pyz.extract(name), legacy_module.__dict__)
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    before = _snapshot(root)
+    with bind_data_profile(root):
+        assert legacy_module.user_data_root().resolve() == legacy
+        (legacy / "legacy-test").write_bytes(b"disposable legacy write")
+    assert _snapshot(root) == before
+
+
+def test_invalid_queues_do_not_reach_startup_reset(roots):
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    path = root / "automation/queues.json"
+    path.parent.mkdir()
+    path.write_text('{"version": 1, "queues": "not a list"}', encoding="utf-8")
+    before = _snapshot(root)
+    notices = []
+    assert main(data_root=root, diagnostics_factory=lambda _: pytest.fail("unexpected startup"),
+                notice=notices.append) == 1
+    assert "queues" in notices[0]
+    assert _snapshot(root) == before
+
+
+def test_saved_hub_settings_header_is_admitted_on_restart(roots):
+    from products.hub.core.settings import AppSettings, SettingsStore
+
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    SettingsStore(root / "config/settings.json").save(AppSettings())
+    before = _snapshot(root)
+    admit_profile(root, legacy, is_default)
+    assert _snapshot(root) == before
+
+
+def test_quarantined_twitch_data_does_not_become_a_writable_empty_store(roots):
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    archive = root / "twitch/corrupt/event_triggers-synthetic.json"
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(b"preserved")
+    before = _snapshot(root)
+    with pytest.raises(ProfileStartupBlocked, match="quarantined copies"):
+        admit_profile(root, legacy, is_default)
+    assert _snapshot(root) == before

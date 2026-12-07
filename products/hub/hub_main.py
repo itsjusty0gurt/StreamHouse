@@ -5,10 +5,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from products.hub.core.diagnostics import DiagnosticsService
+from products.hub.core.profile_compatibility import ProfileStartupBlocked, admit_profile, resolve_profile
 from products.hub.core.single_instance import HubInstanceLock, InstanceLockError
 from products.hub.version import HUB_VERSION
 from shared.streamhouse_runtime.logger import Logger
-from shared.streamhouse_runtime.paths import smoke_test_enabled, user_data_root
+from shared.streamhouse_runtime.paths import bind_data_profile
 
 
 def _show_startup_notice(message: str) -> None:
@@ -27,12 +28,14 @@ def main(
     runner: Callable[[DiagnosticsService], None] | None = None,
     notice: Callable[[str], None] = _show_startup_notice,
 ) -> int:
-    smoke_test_enabled()
-    resolved_root = (data_root or user_data_root()).expanduser().resolve()
-    ownership = lock_factory(resolved_root)
     try:
+        resolved_root, legacy, is_default = resolve_profile(data_root)
+        ownership = lock_factory(resolved_root)
         acquired = ownership.try_acquire()
-    except InstanceLockError:
+    except ProfileStartupBlocked as error:
+        notice(f"Writable startup was blocked.\n\n{error}")
+        return 1
+    except (InstanceLockError, OSError, RuntimeError):
         notice(
             "Streamhouse Hub could not secure exclusive access to this setup "
             "and will not start."
@@ -46,25 +49,35 @@ def main(
         return 0
 
     try:
-        diagnostics = diagnostics_factory(resolved_root)
-        Logger.setup(
-            session_id=diagnostics.session_id,
-            product_name="StreamhouseHub",
-            product_version=HUB_VERSION,
-            log_directory=diagnostics.logs_directory,
-            retained_sessions=diagnostics.NORMAL_LOG_RETENTION,
-        )
-        diagnostics.install_exception_hooks()
-        diagnostics.checkpoint("session logging initialized")
+        try:
+            admit_profile(resolved_root, legacy, is_default)
+        except ProfileStartupBlocked as error:
+            notice(f"Writable startup was blocked. The existing data was not changed.\n\n{error}")
+            return 1
+        except (OSError, RuntimeError):
+            notice("Writable startup was blocked because Hub could not safely access this profile.")
+            return 1
 
-        Logger.info("Starting Streamhouse Hub...", source="APP")
+        with bind_data_profile(resolved_root):
+            diagnostics = diagnostics_factory(resolved_root)
+            Logger.setup(
+                session_id=diagnostics.session_id,
+                product_name="StreamhouseHub",
+                product_version=HUB_VERSION,
+                log_directory=diagnostics.logs_directory,
+                retained_sessions=diagnostics.NORMAL_LOG_RETENTION,
+            )
+            diagnostics.install_exception_hooks()
+            diagnostics.checkpoint("session logging initialized")
 
-        if runner is None:
-            from products.hub.streamhouse_hub.app import run
+            Logger.info("Starting Streamhouse Hub...", source="APP")
 
-            runner = run
-        runner(diagnostics)
-        return 0
+            if runner is None:
+                from products.hub.streamhouse_hub.app import run
+
+                runner = run
+            runner(diagnostics)
+            return 0
     finally:
         # app.run() completes writable teardown, diagnostics, and logging first.
         # SystemExit still unwinds through this finally block.

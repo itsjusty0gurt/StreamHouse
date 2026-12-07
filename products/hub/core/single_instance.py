@@ -123,7 +123,7 @@ class HubInstanceLock:
                 backend = _WindowsMutexBackend(f"Global\\{self.identity}")
             else:
                 backend = _QtLockFileBackend(
-                    self.data_root / "runtime" / "hub-instance.lock"
+                    self.data_root.parent / f".{self.identity}.lock"
                 )
         self._backend = backend
         self._acquired = False

@@ -51,6 +51,29 @@
 
 ## Active development focus
 
+**Core Profile Compatibility Pass 1 — packaged acceptance passed; separate
+from release qualification.** Hub holds the canonical profile mutex before
+admission or writable services. The new default namespace and its Qt settings
+are isolated from legacy defaults. The guard reports incompatible manifests,
+current-schema unknown Twitch events, and detected storage or linkage failures
+without replacing rejected profile data with defaults. The test package
+`Version 0.4.0-alpha — Core Profile Compatibility Pass 1` passed disposable
+fresh default startup and reopen (same manifest, two clean exits, profile-local
+Qt settings), held-mutex rejection, legacy default refusal without an empty
+replacement, and same-schema unsupported Twitch event refusal. Primary,
+backup, and other fixture bytes remained unchanged in the rejected cases.
+The regression fixture executes the path resolver from the installed public
+`0.2.1-alpha` Windows binary; the old GUI was not launched because it uses
+native user settings. See the [approved contract](architecture/hub-profile-compatibility-proposal.md).
+The focused gate passed 53 tests; the full uninterrupted gate passed 2,034
+tests and 551 subtests (exit 0, no failures, errors, skips, or native exits).
+Python compilation and Git whitespace checks passed. The isolated acceptance
+executable reports Windows product/file version `0.3.0-alpha` and SHA-256
+`63124a1a5f51811faf43e20e8ded4a5ac09a8335e7c020611662f4ba4065dc7a`.
+Automatic migration and complete per-store write protection are not implemented
+by Pass 1. The hang investigation remains separate. Twitch freeze, release
+promotion, and OBS development stay suspended.
+
 **2026-12-07 — Critical release blocker: live hang and Twitch trigger data integrity.**
 The installed `0.2.1-alpha` instance briefly opened the newer streaming profile
 on December 6 at 17:24:07 Edmonton time. It rejected valid v4 trigger data that

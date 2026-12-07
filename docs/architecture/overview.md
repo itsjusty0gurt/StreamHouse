@@ -1840,6 +1840,17 @@ Use these rules:
 
 ## Persistence and secrets
 
+Hub's approved [profile compatibility contract](hub-profile-compatibility-proposal.md)
+introduces a writable startup gate. On the Pass 1 branch, Hub admits an empty
+or preflighted marked profile while holding its canonical-profile lock, uses
+`%LOCALAPPDATA%\Streamhouse Hub Profiles\default` for normal launches, and
+binds profile-owned storage and `hub-ui.ini` for the process lifetime without
+exporting its root to child processes. `%LOCALAPPDATA%\Streamhouse` is a
+legacy import source. Pass 1 blocks existing unmarked input and does not
+implement automatic migration or the full per-store write contract. The
+descriptions below of shared path fallback and existing per-store recovery
+remain relevant to callers outside that boundary and to later hardening.
+
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 
 1. `STREAMHOUSE_DATA_DIR` when set (tests/smoke isolation);
