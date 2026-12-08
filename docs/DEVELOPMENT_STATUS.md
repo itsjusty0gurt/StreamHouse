@@ -103,7 +103,10 @@ Core HTTP test module passed all 28 tests with Windows loopback available. The
 subsequent uninterrupted full repository gate passed **2,019 tests** in
 16:55, with no reported failures, errors, skips, or native exits. That run's
 report did not enumerate successful subtests separately. Python compilation
-and `git diff --check` passed.
+and `git diff --check` passed. The accepted implementation (`196d18c`) was
+fast-forwarded into `develop`; the integration check passed 11 focused tests
+and 6 subtests, plus compilation and `git diff --check`. The 2,019-test result
+is the uninterrupted acceptance gate on the identical code, not a second run.
 
 This confirms and corrects a Qt submenu lifetime defect, **not** the root cause
 of the December 7 live AppHangB1. The incident has no native stack proving the
