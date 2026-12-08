@@ -4390,19 +4390,17 @@ class AutomationPage(QWidget):
                 )),
                 "Queue disposition", defer_render=True,
             )
-        for execution in self.automation_service.process_queues(max_items=1):
-            routine = (
-                self.routine_store.get(execution.routine_results[0].routine_id)
-                if execution.routine_results
-                else None
-            )
-            self.record_execution(
-                execution,
-                f"Queued — {routine.name if routine else execution.trigger_id}",
-                defer_render=True,
-            )
+        self.automation_service.process_queues(max_items=1, on_completed=self._record_queue_completion)
         if self._queue_snapshot() != self._queue_state_snapshot:
             self._refresh_queues(self._selected_queue_id())
+
+    def _record_queue_completion(self, execution: AutomationExecutionResult) -> None:
+        routine = self.routine_store.get(execution.routine_results[0].routine_id)
+        self.record_execution(
+            execution,
+            f"Queued — {routine.name if routine else execution.trigger_id}",
+            defer_render=True,
+        )
 
     def _add_shortcut(self, sequence: str, parent: QWidget, callback: Callable) -> None:
         shortcut = QShortcut(QKeySequence(sequence), parent)

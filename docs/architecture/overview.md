@@ -1826,9 +1826,15 @@ Use these rules:
    single-worker `CommandExecutionWorker`; completion and UI updates return by
    Qt signal. Other automation remains on the Qt thread because its task set may
    include Qt-affine providers.
-8. A future background Automation executor requires explicit affinity metadata
-   and a UI-thread dispatch path for Qt-dependent handlers; do not move the
-   executor wholesale to a Python thread.
+8. The Core queue pump resumes `TaskOperation` completions on its Qt owner
+   thread. Only a provider's prepared I/O closure crosses to a worker;
+   task outputs, lifecycle events, branching, and Qt-affine handlers stay on
+   the owner. Two worker reads may be in flight; work waiting for those slots
+   still belongs to its original active queue item. Twitch Get Stream
+   Information is the only migrated task. Existing immediate-result callers
+   keep their contracts via an event-pumping adapter; the queue pump itself
+   does not nest an event loop for this operation. The legacy command worker
+   is unchanged. See [ADR 0003](../decisions/0003-automation-task-continuations.md).
 9. Avoid blocking waits. **Core → Wait** accepts literal or Variable-backed
    durations in milliseconds, seconds, or minutes and uses an interruptible
    nested Qt event loop. It pauses only the current routine while the UI and

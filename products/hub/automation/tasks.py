@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from products.hub.automation.async_tasks import run_task_execution, task_result
 from products.hub.automation.models import TaskDefinition, TaskExecutionResult, TriggerEvent
 
 
@@ -183,6 +184,9 @@ class TaskRegistry:
         task: TaskDefinition,
         trigger: TriggerEvent,
     ) -> TaskExecutionResult:
+        return run_task_execution(task_result(self.execute_resumable(task, trigger)))
+
+    def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent):
         available, detail = self.availability(task.task_type)
         if not available:
             return TaskExecutionResult(
@@ -200,4 +204,5 @@ class TaskRegistry:
                 succeeded=False,
                 detail=f"No task provider is registered for {task.task_type}.",
             )
-        return handler.execute(task, trigger)
+        resumable = getattr(handler, "execute_resumable", None)
+        return resumable(task, trigger) if resumable is not None else handler.execute(task, trigger)

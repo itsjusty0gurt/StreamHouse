@@ -1,0 +1,60 @@
+# ADR 0003: Core Automation task continuations
+
+- Date: 2026-12-08
+- Status: Accepted
+
+## Context
+
+A deferred Channel Point reward routine still ran Twitch Get Stream
+Information on the GUI thread. Injected 350 ms latency delayed GUI
+callbacks by about 353 ms, with or without a context menu.
+
+## Decision
+
+The normal Qt queue pump can suspend the existing Core execution at a
+provider-neutral `TaskOperation`. Providers capture request inputs on the
+owner and supply worker-only I/O. The dispatcher runs at most two operations
+at a time, then uses a queued Qt completion to resume the original execution
+context on its owner. Waiting work remains associated with the active
+queue item; this is not a second scheduler or durable queue.
+
+Core retains ownership of queue reservations, output Variables, nested
+frames, conditions, cancellation, and lifecycle events. The executing
+routine and selected task use definition snapshots; a nested routine
+resolves and snapshots its definition when entered. Editing a routine does
+not change its already-entered frames. Completion tickets are consumed
+once. Cancellation retires the continuation, not necessarily a running
+network read; the worker still occupies its slot until it returns. The
+provider discards results from a replaced broadcaster session.
+
+## Rationale
+
+One resumable executor preserves the existing checks and output behavior
+instead of duplicating routine semantics on a second thread.
+
+## Alternatives considered
+
+- Move entire routines to a worker: unsafe for Qt-affine handlers.
+- Pause Automation while menus are open: would suppress independent work
+  without correcting GUI-thread I/O.
+
+## Consequences
+
+Only Twitch Get Stream Information adopts the contract in Pass 2A.
+Immediate-result GUI entry points still use the same executor through an
+event-pumping adapter. The separately bounded legacy Twitch command worker
+keeps its existing behavior. Other tasks are not migrated by this decision.
+There are no saved-data changes.
+
+## Affected components
+
+Core's Automation service, registry, queue pump and dispatcher; Twitch's
+Get Stream Information adapter. MainWindow composes the dispatcher and
+retires it on close.
+
+## Validation status
+
+The focused tests cover the paused read with and without real Qt context
+menus, queue progression, nested outputs/conditions, edits, cancellation,
+account replacement, shutdown, and duplicate completion. Delivery status
+is tracked in [Development Status](../DEVELOPMENT_STATUS.md).

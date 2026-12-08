@@ -121,6 +121,7 @@ from products.hub.automation.core_tasks import (
 from products.hub.automation.tasks import TaskRegistry
 from products.hub.automation.task_catalog import CORE_TASK_METADATA
 from products.hub.automation.variable_tasks import RunRoutineTask, register_variable_tasks
+from products.hub.automation.async_tasks import TaskDispatcher
 from products.hub.automation.control_tasks import register_control_tasks
 from products.hub.automation.custom_event_tasks import (
     CustomEventDispatcher, LogMessageTask, SendCustomEventTask,
@@ -709,12 +710,14 @@ class MainWindow(QMainWindow):
             self.music_player_service,
             self.variable_registry,
         )
+        self.automation_task_dispatcher = TaskDispatcher(self)
         self.automation_service = AutomationService(
             self.twitch_command_trigger_store.routine_store,
             self.task_registry,
             self.custom_variable_store,
             self.automation_queue_manager,
             self.variable_registry,
+            task_dispatcher=self.automation_task_dispatcher,
         )
         self.command_automation_service = AutomationService(
             self.twitch_command_trigger_store.routine_store,
@@ -763,7 +766,7 @@ class MainWindow(QMainWindow):
         )
         self.task_registry.register(
             RunRoutineTask(
-                self.automation_service.run_nested_routine,
+                self.automation_service.run_nested_resumable,
                 self.automation_service.routine_name,
             )
         )
@@ -9410,6 +9413,7 @@ class MainWindow(QMainWindow):
         self.automation_queue_manager.cancel_all_current(
             "Hub is shutting down."
         )
+        self.automation_task_dispatcher.shutdown()
         self.wait_task.cancel_all()
         try:
             self.play_audio_task.stop_all()

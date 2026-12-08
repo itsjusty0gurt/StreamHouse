@@ -63,6 +63,9 @@ class FakeTwitchInformationService:
             raise ValueError(f'Twitch user "{reference}" was not found.')
         return value
 
+    def prepare_stream_information(self):
+        return self.get_stream_information, lambda: True
+
     def get_stream_information(self):
         if isinstance(self.stream, Exception):
             raise self.stream

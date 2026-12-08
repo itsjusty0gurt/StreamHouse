@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from typing import MutableMapping
+from products.hub.automation.async_tasks import run_task_execution, task_result
 
 from products.hub.automation.custom_variables import CustomVariableStore
 from products.hub.automation.models import (
@@ -161,10 +162,13 @@ class RunRoutineTask:
         self.routine_name = routine_name or (lambda routine_id: routine_id)
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         routine_id = str(task.config.get("routine_id", "")).strip()
         if not routine_id:
             return _result(task, False, "Choose a routine to run.")
-        nested = self.runner(routine_id, trigger)
+        nested = await task_result(self.runner(routine_id, trigger))
         name = self.routine_name(routine_id) or routine_id
         task_details = "; ".join(
             result.detail or result.task_type

@@ -6,6 +6,8 @@ from random import choice
 from typing import Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from products.hub.automation.async_tasks import TaskOperation, TaskOperationCancelled, run_task_execution
+from products.hub.automation.cancellation import current_cancellation
 
 from products.hub.automation.models import TaskDefinition, TaskExecutionResult, TriggerEvent
 from products.hub.automation.variable_outputs import automation_output_name, output_id
@@ -324,9 +326,11 @@ class GetStreamInformationTask:
         self.service = service
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         context = _mutable_context(trigger)
-        _publish(context,
-            {
+        outputs = {
                 "stream_status": "error",
                 "is_live": "false",
                 "stream_started_at": "",
@@ -335,13 +339,24 @@ class GetStreamInformationTask:
                 "stream_id": "",
                 "stream_viewers": "0",
                 "stream_game_id": "",
-            }
-        )
+        }
+        current = None
         try:
-            stream = self.service.get_stream_information()
+            read, current = self.service.prepare_stream_information()
+            stream = await TaskOperation(read)
         except (HTTPError, URLError, OSError, ValueError) as error:
-            Logger.warning(f"Could not retrieve Twitch stream information: {error}", source="TWITCH")
+            cancellation = current_cancellation()
+            if cancellation is not None and cancellation.cancelled:
+                raise TaskOperationCancelled() from None
+            if current is not None and not current():
+                raise TaskOperationCancelled("Twitch broadcaster session changed.") from None
+            Logger.warning(f"Could not retrieve Twitch stream information ({type(error).__name__}).", source="TWITCH")
+            _publish(context, outputs)
             return _task_result(task, "Twitch stream information is unavailable.")
+        cancellation = current_cancellation()
+        if (cancellation is not None and cancellation.cancelled) or not current():
+            raise TaskOperationCancelled("Twitch broadcaster session changed.")
+        _publish(context, outputs)
         if not stream:
             _set_output(context, "stream_status", "offline")
             return _task_result(task, "The Twitch channel is offline.")

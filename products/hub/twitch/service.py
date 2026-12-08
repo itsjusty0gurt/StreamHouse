@@ -980,6 +980,25 @@ class TwitchService:
         broadcaster_id, token = self._broadcaster_credentials()
         return self.helix.get_stream_information(broadcaster_id, token)
 
+    def prepare_stream_information(self):
+        """Pin the read to this broadcaster/session; publishing is owner-side."""
+        auth = self.auth
+        broadcaster_id, token = self._broadcaster_credentials()
+        auth_generation = auth.session_generation
+        connection_generation = self._chat_connection_generation
+        channel = self.broadcaster_user_id
+        lookup = self.helix.get_stream_information
+
+        def is_current():
+            return (
+                self.auth is auth
+                and auth.session_generation == auth_generation
+                and self._chat_connection_generation == connection_generation
+                and self.broadcaster_user_id == channel
+            )
+
+        return lambda: lookup(broadcaster_id, token), is_current
+
     def get_followed_live_channels(self) -> list[dict]:
         token = self.auth.token if self.auth is not None else None
         if token is None or not token.user_id:

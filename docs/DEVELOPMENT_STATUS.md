@@ -113,6 +113,24 @@ of the December 7 live AppHangB1. The incident has no native stack proving the
 cause. Synchronous Automation I/O and the separate profile-integrity work were
 not changed; the Twitch freeze, release promotion, and OBS work stay suspended.
 
+**Automation Stability Pass 2A — first resumable task.** The Core queue pump
+can now suspend an active routine at Twitch Get Stream Information while its
+prepared read runs off the GUI thread. The same execution resumes on the
+Qt owner with its Variable context and queue reservation intact. See
+[ADR 0003](decisions/0003-automation-task-continuations.md) for the completion,
+concurrency, definition snapshot, and cancellation contract. Other blocking
+tasks are not changed; the December 7 live hang cause is still unproven.
+
+The signed-out isolated Windows package ran a disposable timer routine twice:
+the existing unavailable-stream result reached its downstream If branch and
+log task, then Hub shut down with exit code 0. Product and file versions
+remained `0.3.0-alpha`. Injected latency with and without menus is covered in
+the automated tests, not by live Twitch activity in the package check. The
+focused gate passed 67 tests and 24 subtests; compilation and diff checks
+passed. The complete regression gate passed uninterrupted: **2,023 tests and
+557 subtests**, exit 0, with no failures, errors, skips, or native exits.
+Pass 2A remains on its feature branch pending integration.
+
 **2026-12-06 — Hub 0.4 Twitch feature freeze declared.** The approved
 [roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
 is complete through Twitch acceptance and freeze. No confirmed Twitch defect

@@ -9,6 +9,7 @@ from typing import MutableMapping
 
 from PySide6.QtWidgets import QInputDialog
 
+from products.hub.automation.async_tasks import run_task_execution, task_result
 from products.hub.automation.models import (
     END_ROUTINE_ACTION,
     RoutineExecutionResult,
@@ -330,6 +331,9 @@ class _RoutineLogicTask:
     def _run(self, routine_id: str, trigger: TriggerEvent) -> RoutineExecutionResult:
         return self.runner(routine_id, trigger)
 
+    def execute(self, task, trigger):
+        return run_task_execution(self.execute_resumable(task, trigger))
+
 
 class RandomChoiceTask(_RoutineLogicTask):
     task_type = "core.logic_random_choice"
@@ -343,7 +347,7 @@ class RandomChoiceTask(_RoutineLogicTask):
         super().__init__(runner, routine_name)
         self.rng = rng or random.Random()
 
-    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
             raw_choices = task.config.get("choices", [])
             if not isinstance(raw_choices, list):
@@ -366,7 +370,7 @@ class RandomChoiceTask(_RoutineLogicTask):
                 k=1,
             )[0]
             label, routine_id, _weight = selected
-            result = self._run(routine_id, trigger)
+            result = await task_result(self._run(routine_id, trigger))
             display_name = label or self.routine_name(routine_id) or routine_id
             if not result.succeeded:
                 return _result(
@@ -400,6 +404,9 @@ class IfTask:
         self.user_groups = user_groups
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
             context = _context(trigger)
             matched = evaluate_condition_set(
@@ -409,7 +416,7 @@ class IfTask:
             )
             branch = "then" if matched else "else"
             branch_tasks = tuple(task.then_tasks if matched else task.else_tasks)
-            child_results = self.branch_runner(branch_tasks, trigger)
+            child_results = await task_result(self.branch_runner(branch_tasks, trigger))
             failed = next((result for result in child_results if not result.succeeded), None)
             if failed is not None:
                 return _result(
@@ -438,7 +445,7 @@ class IfTask:
 class SwitchTask(_RoutineLogicTask):
     task_type = "core.logic_switch"
 
-    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
             context = _context(trigger)
             value = render_placeholders(str(task.config.get("input", "")), context, strip_values=True)
@@ -459,7 +466,7 @@ class SwitchTask(_RoutineLogicTask):
             if not routine_id:
                 routine_id = str(task.config.get("default_routine_id", "")).strip()
             if routine_id:
-                result = self._run(routine_id, trigger)
+                result = await task_result(self._run(routine_id, trigger))
                 if not result.succeeded:
                     return _result(
                         task,
@@ -481,7 +488,7 @@ class SwitchTask(_RoutineLogicTask):
 class WhileTask(_RoutineLogicTask):
     task_type = "core.logic_while"
 
-    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
             context = _context(trigger)
             routine_id = str(task.config.get("routine_id", "")).strip()
@@ -502,7 +509,7 @@ class WhileTask(_RoutineLogicTask):
                     raise ValueError(f"While loop reached its {max_iterations} iteration limit.")
                 if perf_counter() - started >= timeout_seconds:
                     raise ValueError(f"While loop exceeded its {timeout_seconds:g} second limit.")
-                result = self._run(routine_id, trigger)
+                result = await task_result(self._run(routine_id, trigger))
                 nested_results.append(result)
                 iterations += 1
                 if not result.succeeded:
@@ -527,8 +534,8 @@ def register_logic_tasks(registry, service, user_groups=None) -> None:
     registry.register(GetInputTask())
     registry.register(GetRandomNumberTask())
     registry.register(
-        RandomChoiceTask(service.run_nested_routine, service.routine_name)
+        RandomChoiceTask(service.run_nested_resumable, service.routine_name)
     )
-    registry.register(IfTask(service.execute_child_tasks, user_groups))
-    registry.register(SwitchTask(service.run_nested_routine, service.routine_name))
-    registry.register(WhileTask(service.run_nested_routine, service.routine_name))
+    registry.register(IfTask(service.execute_children_resumable, user_groups))
+    registry.register(SwitchTask(service.run_nested_resumable, service.routine_name))
+    registry.register(WhileTask(service.run_nested_resumable, service.routine_name))

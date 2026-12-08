@@ -55,6 +55,12 @@ Core-owned runtime contracts include:
 `Events.emit()` calls subscribers synchronously on the emitting thread. Worker
 events that affect widgets must cross an owning Qt signal/slot bridge.
 
+Automation's queue pump can suspend an in-flight routine at a provider-neutral
+`TaskOperation`. Core resumes that execution on its Qt owner after bounded
+worker I/O, retaining the existing queue reservation, cancellation token, nested
+frames, and Variable context. Only Twitch Get Stream Information uses this
+contract in the first slice; see [ADR 0003](decisions/0003-automation-task-continuations.md).
+
 ## Module contracts
 
 Real contracts are defined in:

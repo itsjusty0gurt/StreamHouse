@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
 from time import perf_counter
 
+from products.hub.automation.async_tasks import TaskOperationCancelled, run_task_execution, task_result as await_result
 from products.hub.automation.cancellation import (
     AutomationCancellation,
     cancellation_scope,
@@ -53,6 +55,8 @@ class AutomationService:
         variable_store: CustomVariableStore | None = None,
         queue_manager: AutomationQueueManager | None = None,
         variable_registry: VariableRegistry | None = None,
+        *,
+        task_dispatcher=None,
     ) -> None:
         self.routine_store = routine_store
         self.task_registry = task_registry
@@ -61,6 +65,7 @@ class AutomationService:
             AutomationQueueStore()
         )
         self.variable_registry = variable_registry
+        self.task_dispatcher = task_dispatcher
         self.max_routine_depth = 10
         self._next_queue_index = 0
         self._reported_queue_fallbacks: set[tuple[str, str]] = set()
@@ -125,6 +130,9 @@ class AutomationService:
         return result
 
     def _execute_queued_item(self, item: QueuedRoutine) -> RoutineExecutionResult:
+        return run_task_execution(self._execute_queued_item_resumable(item), self.task_dispatcher)
+
+    async def _execute_queued_item_resumable(self, item: QueuedRoutine) -> RoutineExecutionResult:
         try:
             routine = self.routine_store.get(item.routine_id)
             if routine is None:
@@ -140,7 +148,7 @@ class AutomationService:
                     detail=f'Queued routine "{routine.name}" is disabled.',
                 )
             Events.emit("automation_queue_item_started", item=item)
-            result = self._execute_routine(
+            result = await self._execute_routine(
                 routine,
                 item.trigger,
                 self.queue_manager.cancellation_for(item),
@@ -152,13 +160,14 @@ class AutomationService:
             self.queue_manager.complete(item.queue_id)
             Events.emit("automation_queue_changed", queue_id=item.queue_id)
 
-    def process_queues(self, *, max_items: int | None = None) -> tuple[AutomationExecutionResult, ...]:
+    def process_queues(self, *, max_items: int | None = None, on_completed=None) -> tuple[AutomationExecutionResult, ...]:
         """Run at most one ready item per queue.
 
         The UI calls this periodically on Qt's main thread so Qt-based tasks
         remain thread-safe while paused and delayed queues can build a backlog.
         """
         executions: list[AutomationExecutionResult] = []
+        started = 0
         queues = tuple(self.queue_manager.store.queues)
         indices = range(len(queues))
         if max_items is not None and queues:
@@ -171,19 +180,28 @@ class AutomationService:
                 continue
             if max_items is not None:
                 self._next_queue_index = (index + 1) % len(queues)
-            result = self._execute_queued_item(item)
-            execution = AutomationExecutionResult(
-                event_id=item.trigger.event_id,
-                trigger_id=item.trigger.trigger_id,
-                routine_results=(result,),
-            )
-            executions.append(execution)
-            Events.emit(
-                "automation_queue_execution_completed",
-                execution=execution,
-                item=item,
-            )
-            if max_items is not None and len(executions) >= max_items:
+            def finish(result, error, current=item):
+                if error is not None:
+                    Logger.error(f"Queued Automation execution failed ({type(error).__name__}).", source="AUTOMATION")
+                    result = RoutineExecutionResult(
+                        current.routine_id, False, detail=f"Execution failed ({type(error).__name__}).",
+                    )
+                execution = AutomationExecutionResult(
+                    event_id=current.trigger.event_id, trigger_id=current.trigger.trigger_id,
+                    routine_results=(result,),
+                )
+                Events.emit("automation_queue_execution_completed", execution=execution, item=current)
+                if on_completed is None:
+                    executions.append(execution)
+                else:
+                    on_completed(execution)
+
+            if on_completed is not None and self.task_dispatcher is not None:
+                self.task_dispatcher.begin(self._execute_queued_item_resumable(item), finish)
+            else:
+                finish(self._execute_queued_item(item), None)
+            started += 1
+            if max_items is not None and started >= max_items:
                 break
         return tuple(executions)
 
@@ -245,9 +263,13 @@ class AutomationService:
         task_id: str,
         context: dict[str, str] | None = None,
     ) -> AutomationExecutionResult:
+        return run_task_execution(self._run_task(routine_id, task_id, context), self.task_dispatcher)
+
+    async def _run_task(self, routine_id, task_id, context):
         routine = self.routine_store.get(routine_id)
         if routine is None:
             raise ValueError("The selected routine no longer exists.")
+        routine = deepcopy(routine)
         task = next((value for value in routine.tasks if value.task_id == task_id), None)
         if task is None:
             raise ValueError("The selected task no longer exists.")
@@ -267,7 +289,7 @@ class AutomationService:
         with cancellation_scope(execution):
             routine_token = _active_routine.set(routine)
             try:
-                task_result = self._execute_task(routine, task, trigger)
+                task_result = await self._execute_task(routine, task, trigger)
             finally:
                 _active_routine.reset(routine_token)
         final = self._capture_variables(trigger)
@@ -275,7 +297,9 @@ class AutomationService:
             routine_id=routine.routine_id,
             succeeded=task_result.succeeded,
             task_results=(task_result,),
-            detail="" if task_result.succeeded else "Selected task test failed.",
+            detail=(task_result.detail if task_result.cancelled else
+                    "" if task_result.succeeded else "Selected task test failed."),
+            cancelled=task_result.cancelled,
             queue_id=routine.queue_id,
             started_at=started_at.isoformat(),
             finished_at=datetime.now(timezone.utc).isoformat(),
@@ -299,6 +323,9 @@ class AutomationService:
         routine_id: str,
         trigger: TriggerEvent,
     ) -> RoutineExecutionResult:
+        return run_task_execution(self.run_nested_resumable(routine_id, trigger), self.task_dispatcher)
+
+    async def run_nested_resumable(self, routine_id, trigger):
         routine = self.routine_store.get(routine_id)
         if routine is None:
             return RoutineExecutionResult(
@@ -312,7 +339,7 @@ class AutomationService:
                 succeeded=False,
                 detail=f'Nested routine "{routine.name}" is disabled.',
             )
-        return self._execute_routine(routine, trigger)
+        return await self._execute_routine(routine, trigger)
 
     def routine_name(self, routine_id: str) -> str:
         routine = self.routine_store.get(routine_id)
@@ -329,12 +356,13 @@ class AutomationService:
         context = trigger.context
         return (context if isinstance(context, ExecutionContext) else ExecutionContext(context)).snapshot()
 
-    def _execute_routine(
+    async def _execute_routine(
         self,
         routine,
         trigger: TriggerEvent,
         cancellation: AutomationCancellation | None = None,
     ) -> RoutineExecutionResult:
+        routine = deepcopy(routine)
         execution = cancellation or current_cancellation() or AutomationCancellation()
         started_at = datetime.now(timezone.utc)
         started_clock = perf_counter()
@@ -366,7 +394,7 @@ class AutomationService:
             routine_token = _active_routine.set(routine)
             Events.emit("routine_started", trigger=trigger, routine=routine)
             try:
-                task_results, flow_action = self._execute_task_sequence(
+                task_results, flow_action = await self._execute_task_sequence(
                     routine,
                     tuple(routine.tasks),
                     trigger,
@@ -426,13 +454,16 @@ class AutomationService:
         tasks: tuple[TaskDefinition, ...],
         trigger: TriggerEvent,
     ) -> tuple[TaskExecutionResult, ...]:
+        return run_task_execution(self.execute_children_resumable(tasks, trigger), self.task_dispatcher)
+
+    async def execute_children_resumable(self, tasks, trigger):
         """Execute container-owned children in the current routine frame."""
 
         routine = _active_routine.get()
         execution = current_cancellation()
         if routine is None or execution is None:
             raise ValueError("Nested tasks require an active routine execution.")
-        results, _flow_action = self._execute_task_sequence(
+        results, _flow_action = await self._execute_task_sequence(
             routine,
             tasks,
             trigger,
@@ -440,7 +471,7 @@ class AutomationService:
         )
         return tuple(results)
 
-    def _execute_task_sequence(
+    async def _execute_task_sequence(
         self,
         routine: RoutineDefinition,
         tasks: tuple[TaskDefinition, ...],
@@ -455,7 +486,7 @@ class AutomationService:
             if not task.enabled:
                 continue
             self._refresh_registry_values(trigger)
-            task_result = self._execute_task(routine, task, trigger)
+            task_result = await self._execute_task(routine, task, trigger)
             results.append(task_result)
             if execution.cancelled or not task_result.succeeded:
                 break
@@ -507,7 +538,7 @@ class AutomationService:
             elif isinstance(context, dict):
                 context.update(self.variable_registry.context_values(context))
 
-    def _execute_task(self, routine, task, trigger: TriggerEvent) -> TaskExecutionResult:
+    async def _execute_task(self, routine, task, trigger: TriggerEvent) -> TaskExecutionResult:
         Events.emit(
             "task_started",
             trigger=trigger,
@@ -516,20 +547,26 @@ class AutomationService:
         )
         started_at = perf_counter()
         try:
-            task_result = self.task_registry.execute(task, trigger)
+            result = await await_result(self.task_registry.execute_resumable(task, trigger))
+        except TaskOperationCancelled as error:
+            cancellation = current_cancellation()
+            reason = str(error) or "Hub is shutting down."
+            if cancellation is not None:
+                cancellation.cancel(reason)
+            result = TaskExecutionResult(task.task_id, task.task_type, False, reason, cancelled=True)
         except Exception as error:
             Logger.exception(
                 f'Task "{task.name}" failed unexpectedly.',
                 source="AUTOMATION",
             )
-            task_result = TaskExecutionResult(
+            result = TaskExecutionResult(
                 task_id=task.task_id,
                 task_type=task.task_type,
                 succeeded=False,
                 detail=f"Task failed unexpectedly ({type(error).__name__}).",
             )
         task_result = replace(
-            task_result,
+            result,
             duration_ms=max(int((perf_counter() - started_at) * 1000), 0),
         )
         cancellation = current_cancellation()

@@ -1426,6 +1426,9 @@ class MainWindowTests(unittest.TestCase):
                     errors = []
                     during_reward = []
                     publishers = []
+                    read_started = Event()
+                    release_read = Event()
+                    gui_progress = []
 
                     def close_menus():
                         for menu in reversed(menus):
@@ -1437,7 +1440,22 @@ class MainWindowTests(unittest.TestCase):
                             isValid(menu) and menu.isVisible() for menu in menus
                         ))
                         QTimer.singleShot(0, close_menus)
+                        return True
+
+                    def read_stream():
+                        read_started.set()
+                        if not release_read.wait(1.5):
+                            raise AssertionError("GUI could not release the pending read")
                         return {"id": "test-stream"}
+
+                    def verify_gui_progress():
+                        if not read_started.is_set():
+                            return
+                        heartbeat.stop()
+                        gui_progress.append(tuple(
+                            isValid(menu) and menu.isVisible() for menu in menus
+                        ))
+                        release_read.set()
 
                     def open_twitch_and_publish():
                         root = self.application.activePopupWidget()
@@ -1467,18 +1485,27 @@ class MainWindowTests(unittest.TestCase):
                     watchdog = QTimer()
                     watchdog.setSingleShot(True)
                     watchdog.timeout.connect(close_menus)
-                    with patch.object(self.window.twitch_service, "get_stream_information",
-                                      side_effect=observe_reward) as read:
-                        navigator.start(0)
-                        watchdog.start(2000)
-                        open_menu()
-                        navigator.stop()
-                        watchdog.stop()
+                    heartbeat = QTimer()
+                    heartbeat.timeout.connect(verify_gui_progress)
+                    read = Mock(side_effect=read_stream)
+                    with patch.object(self.window.twitch_service, "prepare_stream_information",
+                                      side_effect=lambda: (read, observe_reward)):
+                        try:
+                            navigator.start(0)
+                            watchdog.start(2500)
+                            heartbeat.start(5)
+                            open_menu()
+                        finally:
+                            navigator.stop()
+                            watchdog.stop()
+                            heartbeat.stop()
+                            release_read.set()
                         for publisher in publishers:
                             publisher.join(timeout=1)
                         self.assertFalse(errors, errors)
                         read.assert_called_once()
                     self.assertEqual(during_reward, [(True, True, True)])
+                    self.assertEqual(gui_progress, [(True, True, True)])
                     self.assertTrue(all(not isValid(menu) or not menu.isVisible() for menu in menus))
                     self.assertEqual((store.get(edited.routine_id), store.get(reward.routine_id)), before)
 
@@ -4216,7 +4243,7 @@ class MainWindowTests(unittest.TestCase):
             release.wait(2)
             return None
 
-        self.window.twitch_service.get_stream_information = slow_stream_lookup
+        self.window.twitch_service.prepare_stream_information = lambda: (slow_stream_lookup, lambda: True)
         self.window.twitch_service.send_message = Mock(return_value=True)
         incoming = TwitchMessage(
             username="Viewer",

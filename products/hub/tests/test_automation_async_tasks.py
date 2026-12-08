@@ -1,0 +1,169 @@
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
+from PySide6.QtCore import QEventLoop, QThread, QTimer
+from PySide6.QtWidgets import QApplication
+
+from products.hub.automation.async_tasks import TaskDispatcher
+from products.hub.automation.custom_variables import CustomVariableStore
+from products.hub.automation.logic_tasks import register_logic_tasks
+from products.hub.automation.models import TaskDefinition, TaskExecutionResult, TriggerEvent
+from products.hub.automation.queues import AutomationQueueManager, AutomationQueueStore
+from products.hub.automation.routines import RoutineStore
+from products.hub.automation.service import AutomationService
+from products.hub.automation.tasks import TaskRegistry
+from products.hub.automation.variable_tasks import RunRoutineTask
+from products.hub.twitch.tasks import GetStreamInformationTask
+
+
+def until(predicate):
+    if not predicate():
+        loop = QEventLoop()
+        check = QTimer()
+        check.timeout.connect(lambda: loop.quit() if predicate() else None)
+        check.start(5)
+        deadline = QTimer()
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
+        deadline.start(2000)
+        loop.exec()
+    assert predicate(), "Timed out waiting for an Automation transition"
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    dispatcher = TaskDispatcher(worker_limit=1)
+    queues = AutomationQueueStore(tmp_path / "queues.json")
+    store = RoutineStore(tmp_path / "routines.json")
+    manager = AutomationQueueManager(queues)
+    registry = TaskRegistry()
+    service = AutomationService(
+        store, registry, CustomVariableStore(tmp_path / "variables.json"), manager,
+        task_dispatcher=dispatcher,
+    )
+    register_logic_tasks(registry, service)
+    registry.register(RunRoutineTask(service.run_nested_resumable))
+    yield app, dispatcher, queues, store, manager, registry, service
+    dispatcher.shutdown()
+    until(lambda: not dispatcher._active)
+
+
+class Capture:
+    task_type = "test.capture"
+
+    def __init__(self):
+        self.results = []
+
+    def execute(self, task, trigger):
+        self.results.append((task.name, trigger.context.get("automation.stream_status"),
+                             QThread.currentThread() == QApplication.instance().thread()))
+        return TaskExecutionResult(task.task_id, task.task_type, True, "")
+
+
+def test_queue_resumes_same_routine_and_context_after_other_queue_and_edit(runtime):
+    app, dispatcher, queues, store, manager, registry, service = runtime
+    queue, other = queues.add("Read queue"), queues.add("Independent")
+    started, release = Event(), Event()
+    outcome = []
+    capture = Capture()
+    registry.register(capture)
+
+    def read():
+        assert QThread.currentThread() != app.thread()
+        started.set()
+        assert release.wait(3)
+        return {"id": "fixture", "title": "Live"}
+
+    registry.register(GetStreamInformationTask(Mock(prepare_stream_information=lambda: (read, lambda: True))))
+    routine = store.add("Root", trigger_id="test.root", queue_id=queue.queue_id)
+    nested = store.add("Read child")
+    store.add_task(nested.routine_id, task_type="twitch.get_stream_information", name="Read")
+    store.add_task(routine.routine_id, task_type="core.run_routine", name="Nested",
+                   config={"routine_id": nested.routine_id})
+    condition = store.add_task(
+        routine.routine_id, task_type="core.if", name="Inspect",
+        config={"left": "{automation.stream_status}", "operator": "equals", "right": "live"},
+        then_tasks=[TaskDefinition("then", capture.task_type, "Original")],
+        else_tasks=[TaskDefinition("else", capture.task_type, "Wrong branch")],
+    )
+    independent = store.add("Independent", trigger_id="test.other", queue_id=other.queue_id)
+    store.add_task(independent.routine_id, task_type=capture.task_type, name="Independent")
+
+    def fire(trigger_id):
+        service.publish_trigger(TriggerEvent(trigger_id, "test", "fixture", {}), defer=True)
+
+    try:
+        fire("test.root")
+        service.process_queues(max_items=1, on_completed=outcome.append)
+        until(started.is_set)
+        tick = []
+        QTimer.singleShot(0, lambda: tick.append(True))
+        fire("test.root")
+        fire("test.other")
+        service.process_queues(on_completed=outcome.append)
+        until(lambda: bool(tick))
+        assert capture.results == [("Independent", None, True)]
+        assert queue.queue_id in manager.current
+        assert len(manager.pending[queue.queue_id]) == 1
+        store.update_task(routine.routine_id, condition.task_id, enabled=False)
+        release.set()
+        until(lambda: len(outcome) == 2)
+        assert capture.results[-1] == ("Original", "live", True)
+        assert outcome[-1].succeeded
+        assert queue.queue_id not in manager.current
+        assert len(manager.pending[queue.queue_id]) == 1
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("retire", ["cancel", "shutdown", "account"])
+def test_retired_stream_result_cannot_resume_or_complete_twice(runtime, retire):
+    _, dispatcher, queues, store, manager, registry, service = runtime
+    started, release = Event(), Event()
+    session = ["original"]
+    outcomes = []
+    capture = Capture()
+    registry.register(capture)
+
+    def read():
+        started.set()
+        assert release.wait(3)
+        return {"id": "obsolete"}
+
+    registry.register(GetStreamInformationTask(Mock(
+        prepare_stream_information=lambda: (read, lambda: session == ["original"]),
+    )))
+    queue, other = queues.add("First"), queues.add("Second")
+    for selected in (queue, other):
+        routine = store.add(selected.name, trigger_id=selected.queue_id, queue_id=selected.queue_id)
+        store.add_task(routine.routine_id, task_type="twitch.get_stream_information", name="Read")
+        store.add_task(routine.routine_id, task_type=capture.task_type, name="Must not run")
+
+    try:
+        service.publish_trigger(TriggerEvent(queue.queue_id, "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=outcomes.append)
+        until(started.is_set)
+        service.publish_trigger(TriggerEvent(other.queue_id, "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=outcomes.append)
+        assert len(dispatcher._active) == 1
+        assert len(dispatcher._pending) == 1
+        manager.cancel_current(other.queue_id)  # never start a waiting operation
+        if retire == "cancel":
+            manager.cancel_current(queue.queue_id)
+        elif retire == "shutdown":
+            dispatcher.shutdown()
+        else:
+            session[:] = ["replacement"]
+        until(lambda: len(outcomes) >= (1 if retire == "account" else 2))
+        ticket, = dispatcher._active
+        release.set()
+        until(lambda: not dispatcher._active)
+        dispatcher._finish(ticket, {"id": "repeated"}, None)
+        assert len(outcomes) == 2
+        assert all(result.routine_results[0].cancelled for result in outcomes)
+        assert not manager.current
+        assert not capture.results
+    finally:
+        release.set()
