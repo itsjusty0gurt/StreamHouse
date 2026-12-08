@@ -54,6 +54,7 @@ from shared.streamhouse_shared.models import (
     ResponseMessage,
 )
 from products.hub.core.settings import AppSettings, SettingsStore
+from products.hub.core.events import Events
 from products.hub.core.backup import BackupComponent
 from products.hub.twitch.ads import AdWriteRejected
 from products.hub.twitch.auth import TwitchAuthState, TwitchToken
@@ -96,6 +97,7 @@ from products.hub.soundboard.store import SoundboardStore
 from products.hub.twitch.commands import TwitchCommandTriggerStore
 from products.hub.twitch.channel_information import ChannelInformationStore
 from products.hub.twitch.automation_triggers import (
+    CHANNEL_POINT_REDEMPTION_EVENT_TYPE,
     OUTGOING_RAID_STARTED_EVENT_TYPE,
     TwitchEventTriggerStore,
     TwitchSubscriptionEventCorrelator,
@@ -1380,6 +1382,105 @@ class MainWindowTests(unittest.TestCase):
         self.assertIsInstance(card, QueueCardWidget)
         self.assertEqual(card.name_label.full_text, "OBS Effects")
         self.assertTrue(card.property("selected"))
+
+    def test_context_menu_twitch_submenu_survives_reward_routine(self) -> None:
+        store = self.twitch_command_trigger_store.routine_store
+        edited = store.add("Editing routine")
+        store.add_task(
+            edited.routine_id,
+            task_type="core.if",
+            name="Outer If",
+            then_tasks=[TaskDefinition(
+                "nested-if", "core.if", "Nested If",
+                else_tasks=[TaskDefinition("nested-task", "core.end_routine", "End")],
+            )],
+        )
+        reward = store.add("Reward routine")
+        store.add_task(reward.routine_id, task_type="twitch.get_stream_information", name="Read")
+        self.twitch_event_trigger_store.add_channel_point_redemption(
+            reward.routine_id, reward_id="menu-test-reward",
+        )
+        before = (store.get(edited.routine_id), store.get(reward.routine_id))
+        page = self.window.automation_page
+        self.window.show()
+        self.window.show_automation()
+        page.select_routine(edited.routine_id)
+        self.application.processEvents()
+        nested_list, _ = page._task_items_by_id["nested-task"]
+
+        def open_submenu(parent, label):
+            action = next(action for action in parent.actions() if action.text() == label)
+            submenu = action.menu()
+            self.assertTrue(isValid(submenu), f"Invalid {label} submenu")
+            submenu.popup(parent.mapToGlobal(parent.actionGeometry(action).topRight()))
+            return submenu
+
+        for surface, open_menu in (
+            ("trigger", lambda: page._trigger_context_menu(QPoint(1, 1))),
+            ("task", lambda: page._task_context_menu(QPoint(1, 1))),
+            ("nested Else", lambda: page._task_context_menu_for_list(nested_list, QPoint(1, 1))),
+        ):
+            for attempt in range(2):
+                with self.subTest(surface=surface, attempt=attempt):
+                    menus = []
+                    errors = []
+                    during_reward = []
+                    publishers = []
+
+                    def close_menus():
+                        for menu in reversed(menus):
+                            if isValid(menu):
+                                menu.close()
+
+                    def observe_reward():
+                        during_reward.append(tuple(
+                            isValid(menu) and menu.isVisible() for menu in menus
+                        ))
+                        QTimer.singleShot(0, close_menus)
+                        return {"id": "test-stream"}
+
+                    def open_twitch_and_publish():
+                        root = self.application.activePopupWidget()
+                        try:
+                            self.assertIsInstance(root, QMenu)
+                            menus.append(root)
+                            menus.append(open_submenu(root, "Add"))
+                            menus.append(open_submenu(menus[-1], "Twitch"))
+                            event = TwitchEvent(
+                                CHANNEL_POINT_REDEMPTION_EVENT_TYPE, "1", datetime.now(timezone.utc),
+                                uuid4().hex, "b", "b", "b", TwitchEventTransport.WEBSOCKET,
+                                {"event": {"id": uuid4().hex, "status": "unfulfilled",
+                                           "reward": {"id": "menu-test-reward", "title": "Reward"},
+                                           "user_id": "u", "user_login": "u"}},
+                            )
+                            publisher = Thread(target=Events.emit, args=("twitch_event",),
+                                               kwargs={"twitch_event": event}, daemon=True)
+                            publishers.append(publisher)
+                            publisher.start()
+                        except Exception as error:
+                            errors.append(error)
+                            close_menus()
+
+                    navigator = QTimer()
+                    navigator.setSingleShot(True)
+                    navigator.timeout.connect(open_twitch_and_publish)
+                    watchdog = QTimer()
+                    watchdog.setSingleShot(True)
+                    watchdog.timeout.connect(close_menus)
+                    with patch.object(self.window.twitch_service, "get_stream_information",
+                                      side_effect=observe_reward) as read:
+                        navigator.start(0)
+                        watchdog.start(2000)
+                        open_menu()
+                        navigator.stop()
+                        watchdog.stop()
+                        for publisher in publishers:
+                            publisher.join(timeout=1)
+                        self.assertFalse(errors, errors)
+                        read.assert_called_once()
+                    self.assertEqual(during_reward, [(True, True, True)])
+                    self.assertTrue(all(not isValid(menu) or not menu.isVisible() for menu in menus))
+                    self.assertEqual((store.get(edited.routine_id), store.get(reward.routine_id)), before)
 
     def test_task_add_menu_is_grouped_by_service(self) -> None:
         menu = QMenu()

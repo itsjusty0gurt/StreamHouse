@@ -5989,12 +5989,24 @@ class AutomationPage(QWidget):
             if kind != "unresolved":
                 menu.addAction("Edit", self._edit_trigger)
             menu.addAction("Remove", self._remove_trigger)
-        menu.exec(self.trigger_list.viewport().mapToGlobal(position))
+        try:
+            menu.exec(self.trigger_list.viewport().mapToGlobal(position))
+        finally:
+            menu.deleteLater()
+
+    @staticmethod
+    def _context_add_menu(menu: QMenu) -> QMenu:
+        # Assign both Qt ownership and a Python reference for the popup's lifetime.
+        # The string addMenu overload can leave an invalid native Add submenu.
+        add_menu = QMenu("Add", menu)
+        menu.addMenu(add_menu)
+        menu._streamhouse_add_submenu = add_menu
+        return add_menu
 
     def _add_trigger_submenu(
         self, menu: QMenu, *, direct_services: bool = False
     ) -> QMenu:
-        add_menu = menu if direct_services else menu.addMenu("Add")
+        add_menu = menu if direct_services else self._context_add_menu(menu)
         add_menu._streamhouse_trigger_submenus = []
         routine = self.routine_store.get(self._selected_routine_id)
 
@@ -7021,7 +7033,10 @@ class AutomationPage(QWidget):
                 menu.addSeparator()
                 paste_action = menu.addAction("Paste Task", self._paste_task)
                 paste_action.setEnabled(self._clipboard_task_payload() is not None)
-        menu.exec(task_list.viewport().mapToGlobal(position))
+        try:
+            menu.exec(task_list.viewport().mapToGlobal(position))
+        finally:
+            menu.deleteLater()
 
     @staticmethod
     def _clipboard_task_payload() -> dict[str, object] | None:
@@ -7117,7 +7132,7 @@ class AutomationPage(QWidget):
     ) -> QMenu:
         add_task = add_task or self._add_task
         add_configured_task = add_configured_task or self._add_configured_task
-        add_menu = menu if direct_services else menu.addMenu("Add")
+        add_menu = menu if direct_services else self._context_add_menu(menu)
         available = set(self.task_registry.registered_types())
         services = (
             ("Core", CORE_TASK_LABELS),

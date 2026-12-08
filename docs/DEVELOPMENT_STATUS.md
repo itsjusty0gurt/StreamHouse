@@ -77,6 +77,39 @@ backups, executable, and Windows event metadata. No production recovery,
 implementation change, or rebuild was performed. Keep the Twitch freeze,
 release promotion, and OBS development suspended pending the blocker review.
 
+**2026-12-07 — Automation Stability Pass 1: context-menu ownership.** In a
+disposable real-Qt probe, the right-click Trigger and Task menus could expose
+an invalid native `Add` submenu or child action before any reward was sent.
+Holding the original wrapper alone did not help. The popup now explicitly
+parents and retains `Add` and releases the menu tree after dismissal. Root Task
+and nested If branch menus share this path; action callbacks and routine/queue
+behavior are unchanged. The existing viewer-refresh reentrancy fix is preserved.
+The new regression failed all six attempts before the fix and passed all six
+after it: on each of three menu surfaces, twice, a simulated Channel Point
+redemption executed another routine while `Add → Twitch` was visible; dismissal
+did not add or alter triggers or tasks.
+
+Signed-out Windows package stress passed with a disposable profile: Trigger,
+root Task, and nested Else cascades opened and dismissed (including a Trigger
+reopen) while a separate offline two-second timer routine kept executing. The
+edited routine retained its original trigger and task counts, and Hub shut down
+cleanly. The package check used the timer, not a live Twitch event; the
+reward-specific overlap is covered by the automated regression above.
+
+Focused validation passed 7 tests and 6 subtests, including the earlier
+viewer-refresh regression. Two adjacent menu checks also passed. The first
+restricted full run was stopped after loopback HTTP failures; the unchanged
+Core HTTP test module passed all 28 tests with Windows loopback available. The
+subsequent uninterrupted full repository gate passed **2,019 tests** in
+16:55, with no reported failures, errors, skips, or native exits. That run's
+report did not enumerate successful subtests separately. Python compilation
+and `git diff --check` passed.
+
+This confirms and corrects a Qt submenu lifetime defect, **not** the root cause
+of the December 7 live AppHangB1. The incident has no native stack proving the
+cause. Synchronous Automation I/O and the separate profile-integrity work were
+not changed; the Twitch freeze, release promotion, and OBS work stay suspended.
+
 **2026-12-06 — Hub 0.4 Twitch feature freeze declared.** The approved
 [roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
 is complete through Twitch acceptance and freeze. No confirmed Twitch defect
