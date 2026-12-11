@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
@@ -686,6 +687,17 @@ class SoundboardRelayClientTests(unittest.TestCase):
 
     def test_client_falls_back_to_pre_rebrand_relay(self) -> None:
         self._start_legacy_relay()
+        connected = Event()
+
+        def observe_status(status: str) -> None:
+            if status == "Connected":
+                connected.set()
+
+        # The status is published by the Python relay worker. Repeated Qt
+        # qWait calls can starve that worker and the Python HTTP fixture.
+        # This direct observer only sets a thread-safe event; it touches no UI.
+        self.client.status_changed.connect(observe_status, Qt.ConnectionType.DirectConnection)
+        self.addCleanup(self.client.status_changed.disconnect, observe_status)
         self.client.connect_relay(
             SoundboardRelayConfig(
                 f"http://127.0.0.1:{self.http_server.server_port}",
@@ -693,10 +705,7 @@ class SoundboardRelayClientTests(unittest.TestCase):
             ),
             "relay-key",
         )
-        deadline = time() + 3
-        while self.client.status != "Connected" and time() < deadline:
-            QTest.qWait(20)
-
+        self.assertTrue(connected.wait(3), f"Relay status stayed at {self.client.status!r}")
         self.assertEqual(self.client.status, "Connected")
         self.assertTrue(self.client._legacy_routes)
         self.assertEqual(

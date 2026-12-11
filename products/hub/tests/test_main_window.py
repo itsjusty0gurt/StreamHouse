@@ -136,6 +136,7 @@ from products.hub.ui.automation_page import (
     RunHistoryDetailsDialog,
     TaskEditorDialog,
     TwitchEventTriggerDialog,
+    TaskTestDialog,
 )
 from products.hub.ui.automation_task_cards import (
     IfTaskCardWidget,
@@ -1508,6 +1509,92 @@ class MainWindowTests(unittest.TestCase):
                     self.assertEqual(gui_progress, [(True, True, True)])
                     self.assertTrue(all(not isValid(menu) or not menu.isVisible() for menu in menus))
                     self.assertEqual((store.get(edited.routine_id), store.get(reward.routine_id)), before)
+
+    def test_twitch_read_entry_points_keep_gui_and_another_queue_responsive(self) -> None:
+        page = self.window.automation_page
+        store = page.routine_store
+        twitch = self.window.twitch_service
+        token = TwitchToken("fixture-token", "", 999, ["moderator:read:followers"], user_id="1")
+        auth = Mock(token=token, session_generation=1)
+        other_queue = self.window.automation_queue_store.add("Independent read test queue")
+        other = store.add("Independent routine", trigger_id="fixture.independent", queue_id=other_queue.queue_id)
+        store.add_task(other.routine_id, task_type="core.comment", name="Independent comment")
+        helix = Mock()
+        tests = (
+            ("task", "twitch.resolve_user", {"reference": "42"}, "get_user_by_id",
+             {"id": "42", "login": "viewer"}),
+            ("test run", "twitch.get_follow_relationship", {"user_id": "42"}, "get_follow_relationship",
+             {"followed_at": "2024-01-01T00:00:00Z"}),
+            ("quick action", "twitch.get_user_clip", {"target": "42", "selection_mode": "recent"},
+             "get_clips", [{"id": "fixture", "title": "Fixture clip",
+                            "url": "https://clips.twitch.tv/fixture",
+                            "embed_url": "https://clips.twitch.tv/embed?clip=fixture"}]),
+            ("soundboard", "twitch.get_user_info", {"target": "42"}, "get_channel_information",
+             {"game_name": "Fixture category"}),
+        )
+        helix.get_user_by_id.return_value = {"id": "42", "login": "viewer"}
+        with patch.object(twitch, "auth", auth), patch.object(twitch, "helix", helix):
+            for entry, task_type, config, method, payload in tests:
+                with self.subTest(entry=entry):
+                    routine = store.add(f"Fixture {entry}")
+                    task = store.add_task(routine.routine_id, task_type=task_type, name=entry, config=config)
+                    page.select_routine(routine.routine_id)
+                    page._select_task(task.task_id)
+                    began, released = Event(), Event()
+                    order = []
+                    worker_qt = []
+
+                    def read(*args, **kwargs):
+                        worker_qt.append(QThread.currentThread() == self.application.thread())
+                        began.set()
+                        if not released.wait(2):
+                            raise AssertionError("GUI stopped processing while the Twitch read was pending")
+                        return payload
+
+                    def completed(*, task, routine, result, **kwargs):
+                        if routine.routine_id in (other.routine_id, tested_id):
+                            order.append((task.task_type, result.succeeded,
+                                          QThread.currentThread() == self.application.thread()))
+
+                    tested_id = routine.routine_id
+                    def heartbeat():
+                        if not began.is_set():
+                            return
+                        timer.stop()
+                        try:
+                            self.window.automation_service.publish_trigger(
+                                TriggerEvent("fixture.independent", "test", "fixture", {}), defer=True,
+                            )
+                            page._poll_queues()
+                        finally:
+                            released.set()
+
+                    timer = QTimer()
+                    timer.timeout.connect(heartbeat)
+                    Events.subscribe("task_completed", completed)
+                    try:
+                        with patch.object(helix, method, side_effect=read) as lookup, \
+                                patch.object(TaskTestDialog, "exec", return_value=QDialog.DialogCode.Accepted), \
+                                patch.object(TaskTestDialog, "values", return_value={}), \
+                                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                                patch.object(QMessageBox, "information"):
+                            timer.start(5)
+                            if entry == "task":
+                                page._test_selected_task()
+                            elif entry == "test run":
+                                page._test_routine(tested_id)
+                            elif entry == "quick action":
+                                self.window._run_live_quick_action(tested_id)
+                            else:
+                                self.window._handle_soundboard_trigger("fixture-sound", tested_id, {})
+                            lookup.assert_called_once()
+                            self.assertIn(token, lookup.call_args.args)
+                    finally:
+                        timer.stop()
+                        released.set()
+                        Events.unsubscribe("task_completed", completed)
+                    self.assertEqual(worker_qt, [False])
+                    self.assertEqual(order, [("core.comment", True, True), (task_type, True, True)])
 
     def test_task_add_menu_is_grouped_by_service(self) -> None:
         menu = QMenu()

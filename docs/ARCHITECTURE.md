@@ -58,8 +58,10 @@ events that affect widgets must cross an owning Qt signal/slot bridge.
 Automation's queue pump can suspend an in-flight routine at a provider-neutral
 `TaskOperation`. Core resumes that execution on its Qt owner after bounded
 worker I/O, retaining the existing queue reservation, cancellation token, nested
-frames, and Variable context. Only Twitch Get Stream Information uses this
-contract in the first slice; see [ADR 0003](decisions/0003-automation-task-continuations.md).
+frames, and Variable context. Pass 2A migrated Twitch Get Stream Information;
+Pass 2B extends the same contract to Resolve User, Get Follow Relationship,
+Get User Clip, and Get User Information. See
+[ADR 0003](decisions/0003-automation-task-continuations.md).
 
 ## Module contracts
 

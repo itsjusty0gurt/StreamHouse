@@ -56,11 +56,13 @@ class _Worker(QRunnable):
 
 
 class TaskDispatcher(QObject):
-    """Own operation tickets and resume continuations on the Qt owner thread."""
+    """Own operation tickets and resume continuations on the Qt GUI thread."""
 
     cancellation_requested = Signal(int)
 
     def __init__(self, parent=None, *, worker_limit=2):
+        if not QThread.isMainThread():
+            raise RuntimeError("Automation task dispatchers must be created on the Qt GUI thread.")
         super().__init__(parent)
         self._limit = worker_limit
         self._tickets = count(1)
@@ -71,7 +73,10 @@ class TaskDispatcher(QObject):
         self.cancellation_requested.connect(self._cancel, Qt.ConnectionType.QueuedConnection)
 
     def is_owner(self):
-        return QThread.currentThread() == self.thread()
+        # Ask Qt directly instead of creating Python wrappers for its borrowed
+        # thread objects. Collecting such a wrapper has destroyed the live GUI
+        # QThread on Windows, leaving later event loops with no thread object.
+        return QThread.isMainThread()
 
     def begin(self, execution, finish):
         if not self.is_owner():

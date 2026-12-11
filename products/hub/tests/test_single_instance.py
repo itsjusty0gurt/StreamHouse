@@ -226,9 +226,9 @@ class WindowsInstanceMutexTests(unittest.TestCase):
                 process.wait(timeout=10)
         self.temporary_directory.cleanup()
 
-    def _start_owner(self, *, diagnostics: bool = False) -> subprocess.Popen[str]:
+    def _start_owner(self, *, diagnostics: bool = False) -> tuple[subprocess.Popen[str], int]:
         script = (
-            "import sys\n"
+            "import os, sys\n"
             "from pathlib import Path\n"
             "from products.hub.core.single_instance import HubInstanceLock\n"
             f"root = Path({str(self.root)!r})\n"
@@ -241,7 +241,7 @@ class WindowsInstanceMutexTests(unittest.TestCase):
                 "diagnostics = DiagnosticsService(root)\n"
             )
         script += (
-            "print('ACQUIRED', flush=True)\n"
+            "print('ACQUIRED', os.getpid(), flush=True)\n"
             "sys.stdin.readline()\n"
             "lock.release()\n"
         )
@@ -254,11 +254,12 @@ class WindowsInstanceMutexTests(unittest.TestCase):
             text=True,
         )
         self.processes.append(process)
-        self.assertEqual(process.stdout.readline().strip(), "ACQUIRED")
-        return process
+        label, _, pid = process.stdout.readline().strip().partition(" ")
+        self.assertEqual(label, "ACQUIRED")
+        return process, int(pid)
 
     def test_live_owner_cannot_be_stolen_then_clean_release_allows_start(self) -> None:
-        owner = self._start_owner()
+        owner, _ = self._start_owner()
         contender = HubInstanceLock(self.root)
         self.assertFalse(contender.try_acquire())
 
@@ -271,11 +272,21 @@ class WindowsInstanceMutexTests(unittest.TestCase):
         successor.release()
 
     def test_forced_termination_releases_lock_and_preserves_abnormal_marker(self) -> None:
-        owner = self._start_owner(diagnostics=True)
+        import _winapi
+
+        owner, owner_pid = self._start_owner(diagnostics=True)
         marker = self.root / "diagnostics" / "active-session.json"
         self.assertTrue(marker.exists())
-
-        owner.terminate()
+        # A Windows venv redirector may have a different PID from the Python
+        # process that actually acquired the mutex and wrote this marker.
+        synchronize = 0x00100000
+        process_terminate = 0x0001
+        handle = _winapi.OpenProcess(synchronize | process_terminate, False, owner_pid)
+        try:
+            _winapi.TerminateProcess(handle, 1)
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 10_000), _winapi.WAIT_OBJECT_0)
+        finally:
+            _winapi.CloseHandle(handle)
         owner.wait(timeout=10)
 
         successor = HubInstanceLock(self.root)

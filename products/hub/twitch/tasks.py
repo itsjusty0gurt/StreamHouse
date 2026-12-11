@@ -272,13 +272,37 @@ def _task_result(task: TaskDefinition, detail: str, succeeded: bool = True):
     return TaskExecutionResult(task.task_id, task.task_type, succeeded, detail)
 
 
-class ResolveTwitchUserTask:
+async def _complete_read(prepared):
+    work, is_current = prepared
+
+    def check_current():
+        cancellation = current_cancellation()
+        if cancellation is not None and cancellation.cancelled:
+            raise TaskOperationCancelled(cancellation.reason)
+        if not is_current():
+            raise TaskOperationCancelled("Twitch broadcaster session changed.")
+
+    try:
+        result = await TaskOperation(work)
+    except Exception:
+        check_current()
+        raise
+    check_current()
+    return result
+
+
+class _ResumableReadTask:
+    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+
+class ResolveTwitchUserTask(_ResumableReadTask):
     task_type = "twitch.resolve_user"
 
     def __init__(self, service: TwitchService) -> None:
         self.service = service
 
-    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         context = _mutable_context(trigger)
         reference = SendTwitchChatMessageTask.render(
             str(task.config.get("reference", "{command.target}")), context
@@ -295,7 +319,7 @@ class ResolveTwitchUserTask:
             }
         )
         try:
-            user = self.service.resolve_user(reference)
+            user = await _complete_read(self.service.prepare_resolve_user(reference))
         except ValueError as error:
             if "not found" in str(error).casefold():
                 _set_output(context, "user_lookup_status", "not_found")
@@ -319,14 +343,11 @@ class ResolveTwitchUserTask:
         return _task_result(task, "Resolved Twitch user.")
 
 
-class GetStreamInformationTask:
+class GetStreamInformationTask(_ResumableReadTask):
     task_type = "twitch.get_stream_information"
 
     def __init__(self, service: TwitchService) -> None:
         self.service = service
-
-    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
-        return run_task_execution(self.execute_resumable(task, trigger))
 
     async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         context = _mutable_context(trigger)
@@ -340,22 +361,12 @@ class GetStreamInformationTask:
                 "stream_viewers": "0",
                 "stream_game_id": "",
         }
-        current = None
         try:
-            read, current = self.service.prepare_stream_information()
-            stream = await TaskOperation(read)
+            stream = await _complete_read(self.service.prepare_stream_information())
         except (HTTPError, URLError, OSError, ValueError) as error:
-            cancellation = current_cancellation()
-            if cancellation is not None and cancellation.cancelled:
-                raise TaskOperationCancelled() from None
-            if current is not None and not current():
-                raise TaskOperationCancelled("Twitch broadcaster session changed.") from None
             Logger.warning(f"Could not retrieve Twitch stream information ({type(error).__name__}).", source="TWITCH")
             _publish(context, outputs)
             return _task_result(task, "Twitch stream information is unavailable.")
-        cancellation = current_cancellation()
-        if (cancellation is not None and cancellation.cancelled) or not current():
-            raise TaskOperationCancelled("Twitch broadcaster session changed.")
         _publish(context, outputs)
         if not stream:
             _set_output(context, "stream_status", "offline")
@@ -375,13 +386,13 @@ class GetStreamInformationTask:
         return _task_result(task, "Retrieved live Twitch stream information.")
 
 
-class GetFollowRelationshipTask:
+class GetFollowRelationshipTask(_ResumableReadTask):
     task_type = "twitch.get_follow_relationship"
 
     def __init__(self, service: TwitchService) -> None:
         self.service = service
 
-    def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         context = _mutable_context(trigger)
         user_id = SendTwitchChatMessageTask.render(
             str(task.config.get("user_id", "{automation.target_user_id}")), context
@@ -403,7 +414,7 @@ class GetFollowRelationshipTask:
             _set_output(context, "follow_status", "broadcaster")
             return _task_result(task, "The selected user is the broadcaster.")
         try:
-            relationship = self.service.get_follow_relationship(user_id)
+            relationship = await _complete_read(self.service.prepare_follow_relationship(user_id))
         except PermissionError:
             _set_output(context, "follow_status", "missing_scope")
             return _task_result(task, "Follow information permission has not been granted.")
@@ -526,6 +537,115 @@ class BuildSocialLinksMessageTask:
         return _task_result(task, "Built a Twitch-ready social links message.")
 
 
+class TwitchUserReadTask(_ResumableReadTask):
+    def __init__(self, service, task_type, variable_resolver=None):
+        self.service = service
+        self.task_type = task_type
+        self.variable_resolver = variable_resolver
+
+    async def execute_resumable(self, task, trigger):
+        try:
+            detail = await self._read(task, trigger)
+        except (HTTPError, URLError, OSError, TypeError, ValueError) as error:
+            return _task_result(task, str(error), False)
+        return _task_result(task, detail)
+
+    async def _read(self, task, trigger):
+        config = task.config
+        def render(key: str, default: str = "") -> str:
+            template = str(config.get(key, default))
+            context = dict(trigger.context)
+            if self.variable_resolver is not None:
+                context.update(self.variable_resolver(template, context))
+            return SendTwitchChatMessageTask.render(template, context).strip()
+        if self.task_type == "twitch.get_user_clip":
+            context = _mutable_context(trigger)
+            _publish(
+                context,
+                {
+                    "clip_url": "",
+                    "clip_embed_url": "",
+                    "clip_id": "",
+                    "clip_title": "",
+                    "clip_duration": "",
+                    "clip_thumbnail": "",
+                },
+            )
+            target = render("target", "{user.id}")
+            if not target:
+                raise ValueError("Enter a Twitch user whose clips should be fetched.")
+            selection_mode = str(config.get("selection_mode", "random")).casefold()
+            if selection_mode not in {
+                "random",
+                "random_featured",
+                "recent",
+                "most_viewed",
+            }:
+                raise ValueError("Choose a valid clip selection mode.")
+            featured_only = selection_mode == "random_featured"
+            clips = await _complete_read(self.service.prepare_user_clips(
+                target,
+                featured_only=featured_only,
+            ))
+            if not clips:
+                if featured_only:
+                    raise ValueError(
+                        "No featured Twitch clips were found for the target user."
+                    )
+                raise ValueError("No Twitch clips were found for the target user.")
+            if selection_mode in {"random", "random_featured"}:
+                selected = choice(clips)
+            elif selection_mode == "recent":
+                selected = max(clips, key=lambda clip: str(clip.get("created_at", "")))
+            else:
+                selected = max(clips, key=lambda clip: int(clip.get("view_count", 0)))
+            clip_id = str(selected.get("id", "")).strip()
+            if not clip_id:
+                raise ValueError("Twitch returned invalid clip information.")
+            clip_url = _normal_clip_url(selected)
+            clip_embed_url = _obs_clip_embed_url(selected)
+            _publish(
+                context,
+                {
+                    "clip_url": clip_url,
+                    "clip_embed_url": clip_embed_url,
+                    "clip_id": clip_id,
+                    "clip_title": selected.get("title", ""),
+                    "clip_duration": selected.get("duration", 0),
+                    "clip_thumbnail": selected.get("thumbnail_url", ""),
+                },
+            )
+            return f'Selected Twitch clip "{selected.get("title", clip_id)}".'
+        if self.task_type == "twitch.get_user_info":
+            context = _mutable_context(trigger)
+            _publish_user_info(context, {})
+            target = render("target", "{user.id}")
+            if not target or target == "--" or PLACEHOLDER_PATTERN.fullmatch(target):
+                raise ValueError("Enter a Twitch user to look up.")
+            user, channel = await _complete_read(self.service.prepare_user_information(target))
+            user_id = str(user.get("id", "")).strip()
+            login = str(user.get("login", "")).strip()
+            if not user_id or not login:
+                raise ValueError("Twitch returned invalid user information.")
+            _publish_user_info(
+                context,
+                {
+                    "id": user_id,
+                    "login": login,
+                    "display_name": user.get("display_name", login),
+                    "description": user.get("description", ""),
+                    "profile_image_url": user.get("profile_image_url", ""),
+                    "broadcaster_type": user.get("broadcaster_type", ""),
+                    "game_id": channel.get("game_id", ""),
+                    "game_name": channel.get("game_name", ""),
+                    "stream_title": channel.get("title", ""),
+                    "channel_url": f"https://www.twitch.tv/{login}",
+                },
+            )
+            return f'Retrieved Twitch user information for "{login}".'
+        raise ValueError(f"Unsupported Twitch read task: {self.task_type}")
+
+
 class TwitchAutomationTask:
     def __init__(
         self,
@@ -596,91 +716,6 @@ class TwitchAutomationTask:
                 raise ValueError("Enter a Twitch user to shout out.")
             self.service.send_shoutout(target)
             return "Sent Twitch shoutout."
-        if self.task_type == "twitch.get_user_clip":
-            context = _mutable_context(trigger)
-            _publish(
-                context,
-                {
-                    "clip_url": "",
-                    "clip_embed_url": "",
-                    "clip_id": "",
-                    "clip_title": "",
-                    "clip_duration": "",
-                    "clip_thumbnail": "",
-                },
-            )
-            target = render("target", "{user.id}")
-            if not target:
-                raise ValueError("Enter a Twitch user whose clips should be fetched.")
-            selection_mode = str(config.get("selection_mode", "random")).casefold()
-            if selection_mode not in {
-                "random",
-                "random_featured",
-                "recent",
-                "most_viewed",
-            }:
-                raise ValueError("Choose a valid clip selection mode.")
-            featured_only = selection_mode == "random_featured"
-            clips = self.service.get_user_clips(
-                target,
-                featured_only=featured_only,
-            )
-            if not clips:
-                if featured_only:
-                    raise ValueError(
-                        "No featured Twitch clips were found for the target user."
-                    )
-                raise ValueError("No Twitch clips were found for the target user.")
-            if selection_mode in {"random", "random_featured"}:
-                selected = choice(clips)
-            elif selection_mode == "recent":
-                selected = max(clips, key=lambda clip: str(clip.get("created_at", "")))
-            else:
-                selected = max(clips, key=lambda clip: int(clip.get("view_count", 0)))
-            clip_id = str(selected.get("id", "")).strip()
-            if not clip_id:
-                raise ValueError("Twitch returned invalid clip information.")
-            clip_url = _normal_clip_url(selected)
-            clip_embed_url = _obs_clip_embed_url(selected)
-            _publish(
-                context,
-                {
-                    "clip_url": clip_url,
-                    "clip_embed_url": clip_embed_url,
-                    "clip_id": clip_id,
-                    "clip_title": selected.get("title", ""),
-                    "clip_duration": selected.get("duration", 0),
-                    "clip_thumbnail": selected.get("thumbnail_url", ""),
-                },
-            )
-            return f'Selected Twitch clip "{selected.get("title", clip_id)}".'
-        if self.task_type == "twitch.get_user_info":
-            context = _mutable_context(trigger)
-            _publish_user_info(context, {})
-            target = render("target", "{user.id}")
-            if not target or target == "--" or PLACEHOLDER_PATTERN.fullmatch(target):
-                raise ValueError("Enter a Twitch user to look up.")
-            user, channel = self.service.get_user_information(target)
-            user_id = str(user.get("id", "")).strip()
-            login = str(user.get("login", "")).strip()
-            if not user_id or not login:
-                raise ValueError("Twitch returned invalid user information.")
-            _publish_user_info(
-                context,
-                {
-                    "id": user_id,
-                    "login": login,
-                    "display_name": user.get("display_name", login),
-                    "description": user.get("description", ""),
-                    "profile_image_url": user.get("profile_image_url", ""),
-                    "broadcaster_type": user.get("broadcaster_type", ""),
-                    "game_id": channel.get("game_id", ""),
-                    "game_name": channel.get("game_name", ""),
-                    "stream_title": channel.get("title", ""),
-                    "channel_url": f"https://www.twitch.tv/{login}",
-                },
-            )
-            return f'Retrieved Twitch user information for "{login}".'
         if self.task_type == "twitch.moderate_user":
             action = str(config.get("action", "timeout"))
             user_id = self.service.resolve_user_id(render("user", "{user.id}"))
@@ -726,6 +761,9 @@ def register_twitch_tasks(
     information_provider = channel_information_provider or ChannelInformationStore
     registry.register(BuildSocialLinksMessageTask(information_provider))
     for task_type in TWITCH_TASK_LABELS:
+        if task_type in {"twitch.get_user_clip", "twitch.get_user_info"}:
+            registry.register(TwitchUserReadTask(service, task_type, variable_resolver))
+            continue
         if task_type in GENERAL_TASKS:
             registry.register(TwitchGeneralTask(service, task_type, variable_resolver))
             continue

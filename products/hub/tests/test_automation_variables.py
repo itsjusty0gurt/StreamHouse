@@ -14,7 +14,7 @@ from products.hub.automation.variable_outputs import generated_output_definition
 from products.hub.automation.variable_providers import CustomVariableProvider, context_provider
 from products.hub.automation.variable_registry import VariableRegistry
 from products.hub.automation.variable_tasks import RunRoutineTask, register_variable_tasks
-from products.hub.twitch.tasks import SendTwitchChatMessageTask, TwitchAutomationTask
+from products.hub.twitch.tasks import SendTwitchChatMessageTask, TwitchUserReadTask
 
 
 class CaptureContextTask:
@@ -31,6 +31,12 @@ class CaptureContextTask:
 class CaptureTwitchService:
     def __init__(self) -> None:
         self.messages: list[str] = []
+
+    def prepare_user_clips(self, target, *, featured_only=False):
+        return lambda: self.get_user_clips(target, featured_only=featured_only), lambda: True
+
+    def prepare_user_information(self, target):
+        return lambda: self.get_user_information(target), lambda: True
 
     def send_message(self, message: str, *, as_bot: bool = True) -> bool:
         self.messages.append(message)
@@ -196,7 +202,7 @@ class AutomationVariableTests(unittest.TestCase):
 
     def test_clip_output_is_available_to_later_tasks_and_clears_after_root(self) -> None:
         twitch = self._register_file_and_chat_tasks()
-        self.registry.register(TwitchAutomationTask(twitch, "twitch.get_user_clip"))
+        self.registry.register(TwitchUserReadTask(twitch, "twitch.get_user_clip"))
         routine = self.routine_store.add("Clip workflow")
         self.routine_store.add_task(
             routine.routine_id,
@@ -223,7 +229,7 @@ class AutomationVariableTests(unittest.TestCase):
 
     def test_user_info_outputs_are_scoped_and_do_not_replace_trigger_user(self) -> None:
         twitch = self._register_file_and_chat_tasks()
-        self.registry.register(TwitchAutomationTask(twitch, "twitch.get_user_info"))
+        self.registry.register(TwitchUserReadTask(twitch, "twitch.get_user_info"))
         routine = self.routine_store.add("User information workflow")
         self.routine_store.add_task(
             routine.routine_id,

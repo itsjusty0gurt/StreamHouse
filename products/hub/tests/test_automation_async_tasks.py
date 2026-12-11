@@ -14,7 +14,9 @@ from products.hub.automation.routines import RoutineStore
 from products.hub.automation.service import AutomationService
 from products.hub.automation.tasks import TaskRegistry
 from products.hub.automation.variable_tasks import RunRoutineTask
-from products.hub.twitch.tasks import GetStreamInformationTask
+from products.hub.twitch.auth import TwitchToken
+from products.hub.twitch.service import TwitchService
+from products.hub.twitch.tasks import GetStreamInformationTask, TwitchUserReadTask
 
 
 def until(predicate):
@@ -72,6 +74,7 @@ def test_queue_resumes_same_routine_and_context_after_other_queue_and_edit(runti
 
     def read():
         assert QThread.currentThread() != app.thread()
+        assert not dispatcher.is_owner()
         started.set()
         assert release.wait(3)
         return {"id": "fixture", "title": "Live"}
@@ -95,6 +98,7 @@ def test_queue_resumes_same_routine_and_context_after_other_queue_and_edit(runti
         service.publish_trigger(TriggerEvent(trigger_id, "test", "fixture", {}), defer=True)
 
     try:
+        assert dispatcher.is_owner()
         fire("test.root")
         service.process_queues(max_items=1, on_completed=outcome.append)
         until(started.is_set)
@@ -165,5 +169,56 @@ def test_retired_stream_result_cannot_resume_or_complete_twice(runtime, retire):
         assert all(result.routine_results[0].cancelled for result in outcomes)
         assert not manager.current
         assert not capture.results
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize(
+    ("task_type", "last_request", "payload"),
+    [
+        ("twitch.get_user_info", "get_channel_information", {"game_name": "Old channel"}),
+        ("twitch.get_user_clip", "get_clips", [{"id": "old-clip"}]),
+    ],
+)
+def test_compound_read_pins_identity_and_discards_a_replaced_sessions_result(
+    runtime, task_type, last_request, payload,
+):
+    _, dispatcher, queues, store, manager, registry, service = runtime
+    lookup_started, release = Event(), Event()
+    original = TwitchToken("fixture-old", "", 999, [], user_id="100")
+    replacement = TwitchToken("fixture-new", "", 999, [], user_id="200")
+    auth = Mock(token=original, session_generation=1)
+    helix = Mock()
+
+    def lookup(*args):
+        lookup_started.set()
+        assert release.wait(3)
+        return {"id": "42", "login": "target"}
+
+    helix.get_user.side_effect = lookup
+    finish_read = getattr(helix, last_request)
+    finish_read.return_value = payload
+    twitch = TwitchService(auth=auth, helix=helix)
+    registry.register(TwitchUserReadTask(twitch, task_type))
+    capture = Capture()
+    registry.register(capture)
+    queue = queues.add("Read")
+    routine = store.add("Read user", trigger_id="fixture", queue_id=queue.queue_id)
+    store.add_task(routine.routine_id, task_type=task_type, name="Lookup", config={"target": "target"})
+    store.add_task(routine.routine_id, task_type=capture.task_type, name="Must not run")
+    results = []
+    try:
+        service.publish_trigger(TriggerEvent("fixture", "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=results.append)
+        until(lookup_started.is_set)
+        auth.session_generation += 1
+        auth.token = replacement
+        release.set()
+        until(lambda: len(results) == 1 and not dispatcher._active)
+        helix.get_user.assert_called_once_with("target", original)
+        assert finish_read.call_args.args == ("42", original)
+        assert results[0].routine_results[0].cancelled
+        assert not capture.results
+        assert not manager.current
     finally:
         release.set()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import faulthandler
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import sys
 import threading
 import traceback
+from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -68,6 +70,56 @@ def redact_sensitive_text(value: object) -> str:
     return sanitize_support_text(value).replace("<REDACTED>", "[REDACTED]")
 
 
+def _windows_process_is_running(pid: int, started_at: object) -> bool | None:
+    """Check the original process, not just the current holder of its PID."""
+    if not 0 < pid <= 0xFFFFFFFF:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    filetime_ptr = ctypes.POINTER(wintypes.FILETIME)
+    kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (filetime_ptr,) * 4
+    kernel32.GetProcessTimes.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    synchronize = 0x00100000
+    query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(synchronize | query_limited_information, False, pid)
+    if not handle:
+        error_invalid_parameter = 87
+        return False if ctypes.get_last_error() == error_invalid_parameter else None
+    try:
+        state = kernel32.WaitForSingleObject(handle, 0)
+        if state == 0:  # WAIT_OBJECT_0: an exited process is signaled.
+            return False
+        # WAIT_TIMEOUT means still running, but not necessarily the same process.
+        if state != 0x102 or not isinstance(started_at, str):
+            return None
+        try:
+            marker_time = datetime.fromisoformat(started_at)
+            if marker_time.tzinfo is None:
+                return None
+            elapsed = marker_time - datetime(1601, 1, 1, tzinfo=timezone.utc)
+        except (ValueError, OverflowError):
+            return None
+        creation, exit_time, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle, ctypes.byref(creation), ctypes.byref(exit_time),
+            ctypes.byref(kernel), ctypes.byref(user),
+        ):
+            return None
+        creation_ticks = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+        marker_microseconds = (elapsed.days * 86400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
+        # Hub writes the marker after its process starts. A newer process of
+        # the same PID cannot be the owner of this marker.
+        return creation_ticks // 10 <= marker_microseconds
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 class DiagnosticsService:
     """Own Hub session, crash, and shareable support diagnostics."""
 
@@ -79,7 +131,7 @@ class DiagnosticsService:
         self,
         root: Path | None = None,
         *,
-        process_checker: Callable[[int], bool] | None = None,
+        process_checker: Callable[[int], bool | None] | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self.root = root or user_data_root()
@@ -95,7 +147,7 @@ class DiagnosticsService:
         ):
             directory.mkdir(parents=True, exist_ok=True)
         self._now = now or (lambda: datetime.now(timezone.utc))
-        self._process_checker = process_checker or self._process_is_running
+        self._process_checker = process_checker
         self.session_id = uuid4().hex
         self.started_at = self._now()
         self.previous_session: dict[str, Any] | None = None
@@ -130,13 +182,17 @@ class DiagnosticsService:
         self._write_active_marker()
 
     @staticmethod
-    def _process_is_running(pid: int) -> bool:
+    def _process_is_running(pid: int, started_at: object) -> bool | None:
         if pid <= 0:
             return False
+        if sys.platform == "win32":
+            return _windows_process_is_running(pid, started_at)
         try:
             os.kill(pid, 0)
-        except (OSError, ValueError):
+        except (ProcessLookupError, ValueError):
             return False
+        except OSError:
+            return None
         return True
 
     def _load_previous_marker(self) -> None:
@@ -149,9 +205,12 @@ class DiagnosticsService:
                 raise ValueError("unsupported marker")
             self.previous_session = value
             previous_pid = int(value.get("pid", 0))
-            self.previous_shutdown = (
-                "Active" if self._process_checker(previous_pid) else "Abnormal"
-            )
+            if self._process_checker is not None:
+                running = self._process_checker(previous_pid)
+            else:
+                running = self._process_is_running(previous_pid, value.get("started_at"))
+            if running is not None:
+                self.previous_shutdown = "Active" if running else "Abnormal"
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             self.previous_shutdown = "Unknown"
 

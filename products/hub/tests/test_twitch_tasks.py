@@ -21,6 +21,12 @@ class FakeTwitchService:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
+    def prepare_user_clips(self, target, *, featured_only=False):
+        return lambda: self.get_user_clips(target, featured_only=featured_only), lambda: True
+
+    def prepare_user_information(self, target):
+        return lambda: self.get_user_information(target), lambda: True
+
     def send_message(self, message, *, as_bot=True):
         self.calls.append(("message", message, as_bot))
         return True

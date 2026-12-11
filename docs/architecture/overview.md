@@ -252,6 +252,11 @@ software crash. A marker belonging to a live process is not reported as an
 abnormal shutdown. Exclusive instance ownership is established before this marker
 is read or written, so a rejected duplicate cannot overwrite the primary marker,
 mark the primary session clean, or create a false abnormal-shutdown incident.
+On Windows, the marker is checked using a query-only process handle, a
+zero-timeout process wait, and the existing marker start time to detect a
+newer process reusing the PID. Inaccessible or unidentifiable processes are
+reported as `Unknown`, not falsely classified as active or abnormal. The
+probe does not send signals and is not used to acquire the instance lock.
 
 `Logger` writes `latest.log` plus a uniquely named per-session Hub log and keeps
 the latest ten Hub session logs. Diagnostics pre-creates and durably flushes a
@@ -1830,8 +1835,11 @@ Use these rules:
    thread. Only a provider's prepared I/O closure crosses to a worker;
    task outputs, lifecycle events, branching, and Qt-affine handlers stay on
    the owner. Two worker reads may be in flight; work waiting for those slots
-   still belongs to its original active queue item. Twitch Get Stream
-   Information is the only migrated task. Existing immediate-result callers
+   still belongs to its original active queue item. The migrated Twitch reads
+   are Get Stream Information, Resolve User, Get Follow Relationship, Get User
+   Clip, and Get User Information. Provider-side inputs and broadcaster
+   credentials are pinned across each task's requests; only current results
+   can publish outputs. Existing immediate-result callers
    keep their contracts via an event-pumping adapter; the queue pump itself
    does not nest an event loop for this operation. The legacy command worker
    is unchanged. See [ADR 0003](../decisions/0003-automation-task-continuations.md).

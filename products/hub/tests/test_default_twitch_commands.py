@@ -66,6 +66,12 @@ class FakeTwitchInformationService:
     def prepare_stream_information(self):
         return self.get_stream_information, lambda: True
 
+    def prepare_resolve_user(self, reference):
+        return lambda: self.resolve_user(reference), lambda: True
+
+    def prepare_follow_relationship(self, user_id):
+        return lambda: self.get_follow_relationship(user_id), lambda: True
+
     def get_stream_information(self):
         if isinstance(self.stream, Exception):
             raise self.stream

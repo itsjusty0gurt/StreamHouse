@@ -3,12 +3,14 @@ from __future__ import annotations
 import faulthandler
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -66,6 +68,46 @@ class DiagnosticsServiceTests(unittest.TestCase):
         self.assertFalse(second.previous_shutdown_abnormal)
         first.clean_shutdown()
         second.clean_shutdown()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process handle checks")
+    def test_windows_marker_distinguishes_active_process_from_reused_pid(self) -> None:
+        cases = (
+            ("Active", datetime.now(timezone.utc)),
+            ("Abnormal", datetime(2000, 1, 1, tzinfo=timezone.utc)),
+        )
+        for expected, marker_time in cases:
+            with self.subTest(expected=expected):
+                # Both markers contain this real, live PID. Only the older
+                # marker predates its creation and must be treated as reused.
+                first = DiagnosticsService(self.root, now=lambda: marker_time)
+                self.addCleanup(first.clean_shutdown)
+                with patch(
+                    "products.hub.core.diagnostics.os.kill",
+                    side_effect=AssertionError("must not signal"),
+                ):
+                    second = DiagnosticsService(self.root)
+                self.addCleanup(second.clean_shutdown)
+                self.assertEqual(second.previous_shutdown, expected)
+                second.clean_shutdown()
+                first.clean_shutdown()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process handle checks")
+    def test_windows_marker_leaves_inaccessible_process_unknown(self) -> None:
+        first = DiagnosticsService(self.root)
+        self.addCleanup(first.clean_shutdown)
+        kernel32 = Mock()
+        kernel32.OpenProcess.return_value = None
+        with (
+            patch("products.hub.core.diagnostics.ctypes.WinDLL", return_value=kernel32),
+            patch("products.hub.core.diagnostics.ctypes.get_last_error", return_value=5),
+            patch("products.hub.core.diagnostics.os.kill", side_effect=AssertionError("must not signal")),
+        ):
+            second = DiagnosticsService(self.root)
+        self.addCleanup(second.clean_shutdown)
+        self.assertEqual(second.previous_shutdown, "Unknown")
+        self.assertFalse(second.previous_shutdown_abnormal)
+        kernel32.OpenProcess.assert_called_once_with(0x00101000, False, os.getpid())
+        kernel32.WaitForSingleObject.assert_not_called()
 
     def test_session_logging_uses_one_id_and_rotates(self) -> None:
         diagnostics = DiagnosticsService(self.root)

@@ -58,3 +58,18 @@ The focused tests cover the paused read with and without real Qt context
 menus, queue progression, nested outputs/conditions, edits, cancellation,
 account replacement, shutdown, and duplicate completion. Delivery status
 is tracked in [Development Status](../DEVELOPMENT_STATUS.md).
+
+## Pass 2B implementation note
+
+Resolve User, Get Follow Relationship, Get User Clip, and Get User
+Information use the same operation contract. All Helix calls in a compound
+lookup use the single broadcaster token captured before dispatch. The owner
+checks session currency before publishing results, including error outcomes.
+Test Task, Test Run, Quick Actions, and Soundboard retain their existing
+immediate-result interfaces and pump Qt while waiting for read completion.
+Existing asynchronous Poll, Prediction, and Hype Train reads and all Twitch
+writes were left on their existing paths.
+
+The dispatcher is constructed on the GUI thread and remains there. It queries
+Qt's main-thread predicate directly rather than creating Python wrappers for
+Qt-owned thread objects just to compare their identity.

@@ -131,6 +131,188 @@ passed. The complete regression gate passed uninterrupted: **2,023 tests and
 557 subtests**, exit 0, with no failures, errors, skips, or native exits.
 Pass 2A remains on its feature branch pending integration.
 
+**Automation Stability Pass 2B — Twitch read operations.** Resolve User,
+Get Follow Relationship, Get User Clip, and Get User Information now use
+the existing Core task continuation. Each task captures one broadcaster
+identity for all its Helix calls, then checks that the result still belongs
+to the current session before publishing Variables. This preserves existing
+lookup outcomes and queue/routine semantics. Poll, Prediction, and Hype
+Train reads already use workers. Social Links uses the loaded store; Twitch
+write operations were not migrated.
+
+**Suspended (2026-12-11), WIP checkpoint only.** The existing feature branch
+preserves the async reads, GUI-thread ownership correction, Soundboard test
+synchronization, and Windows diagnostics liveness correction. It is not
+accepted or merged. The historical Raid and Twitch Account network-manager
+construction crashes remain unexplained; the latest full gate also logged
+an unidentified failure before the native exit. Two consecutive clean,
+uninterrupted full suites and fresh packaged acceptance on this combined
+checkpoint are still required. Local fault logs, test-order ledgers, and
+native dumps remain under `.test-tmp/` at the locations cited below. Do not
+publish the raw dumps or disposable profiles. The per-executable WER policy
+is diagnostic only and remains scoped to the named test executable. Core
+Data Integrity resumes separately from accepted Profile Compatibility Pass 1.
+Twitch freeze, release promotion, and OBS development remain suspended.
+
+Focused validation with loopback available passed 101 tests and 51 subtests,
+including Test Task, Test Run, Quick Actions, and Soundboard with injected
+latency and an independent queue. Compound lookups used the original
+broadcaster for both requests and discarded results after account replacement.
+An earlier focused candidate run exited with `0xC0000005` in the existing Qt
+context-menu test; an untouched Pass 2A run exited with the same code during
+OBS setup. Those are different stacks, not proof of a shared cause. The
+historical native instability remains open, as does the December 7 hang cause.
+
+The isolated Windows package, labeled Automation Stability Pass 2B, ran
+four signed-out timer fixtures with disposable data. Resolve User and Get
+Follow Relationship published their existing `error` outputs; both compound
+lookups reported their expected signed-out failures, and Hub shut down
+with exit code 0. Both Windows version fields remain `0.3.0-alpha`.
+No authenticated requests were used. Compilation and diff checks passed.
+
+The first uninterrupted candidate suite exited at 13% in the existing Core
+HTTP Request test. Process-scoped Windows dumps for that fault and the small
+compound-read account-switch reproduction show the same `0xC0000005` read of
+`0x8` in `Qt6Core!QEventLoop::exec+0x28`. In the smaller reproduction the
+mocked Twitch worker was still waiting: account replacement and the queued
+completion had not occurred yet. A hardware write watchpoint identified the
+preceding write: Python garbage collection called `SbkDeallocWrapper` and
+`QThread::~QThread`, clearing Qt's GUI-thread pointer before another event
+loop used it. The same premature pointer clear was also captured on an
+untouched Pass 2A test prefix, followed by the same native fault in Core
+HTTP Request. The shorter untouched Pass 2A comparison passed its 32 tests;
+it had neither of the new compound-read cases. The captures used Windows 11
+x64, Python 3.13.14, and PySide6/Qt 6.11.1.
+
+The dispatcher now checks GUI-thread identity directly with
+`QThread.isMainThread()` rather than materializing two borrowed `QThread`
+wrappers. Construction is explicitly GUI-thread-only, and the queue test
+checks both GUI ownership and worker rejection. The corrected 34-test
+async-task/HTTP reproduction passed under the native watchpoint, which
+observed Qt clearing the thread pointer only at process exit. An isolated
+predicate-only probe through the original Core HTTP crash point also passed
+on Pass 2A (278 tests) and Pass 2B (280 tests, both with 85 subtests), with
+the watched pointer cleared only at process exit. These diagnostic prefixes
+are not full regression gates. The correction isolates the observed
+premature deletion path, not the origin of every historical
+Qt crash or the December 7 live hang. No tests were skipped or weakened.
+The first uninterrupted run with the correction passed the previous Core
+HTTP Request failure point but stopped after the 37% progress marker with
+`0xC0000005` (exit `-1073741819`). The Python fault-handler stack points to
+`QNetworkAccessManager(self)` in `RaidPage.__init__` during MainWindow test
+setup, the same construction site reproduced on the untouched Pass 4
+baseline `3ae13f9`. The new run has no native stack for this fault, so the
+same cause as the event-loop failure is not established. The full suite
+did not produce a final test/subtest summary. The second full gate and
+fresh packaged validation did not run; nothing was committed or pushed.
+Fault logs and dumps are retained locally under `.test-tmp/pass2b-debug-*`;
+the original full-run log is `.test-tmp/automation-pass2b-full.log`, and the
+corrected candidate log is `gate-1.log` under
+`.test-tmp/pass2b-final-gates-10f86097a7804634bf187f0470b45fa0/`.
+
+A follow-up ordered prefix under a process-scoped native debugger passed
+810 tests and 189 subtests on Pass 2B. The matched Pass 2A snapshot passed
+807 tests and 185 subtests with only the known GUI-thread predicate
+substituted at runtime; its files were untouched. An unmodified Pass 2A
+run again hit the Core HTTP event-loop fault before reaching MainWindow.
+Neither of the completed prefixes captured a Raid fault. The historical
+Raid construction crash remains unexplained; these prefixes do not clear
+the full gate or justify changing Raid ownership.
+
+**2026-12-08 — Resumed Pass 2B regression gates.** Two uninterrupted
+`tools/development/run_tests.ps1 -v -ra` runs used separate disposable
+profiles, offscreen Qt, and `PYTHONFAULTHANDLER=1`. The first passed all
+2,026 tests (exit 0). The second finished with 2,025 passes and one failure
+(exit 1): `test_client_falls_back_to_pre_rebrand_relay` still saw
+`Connecting` at its three-second deadline. Its loopback log shows the
+modern-route 404 followed by HTTP 200 on both the legacy configuration write
+and poll. No socket abort was reported, so the older early-close mechanism
+is not established for this failure. Neither resumed run had a native exit;
+neither reproduced the historical Raid crash, which remains unresolved.
+The invocation did not report a separate count of passing subtests. Logs
+are in `.test-tmp/pass2b-resumed-gates-111e3fee8eea4c3db7f5279f7e072594/`.
+Two consecutive passing gates were not achieved; no fresh packaged
+acceptance, commit, push, or merge followed.
+
+**2026-12-09 — Soundboard fallback fixture.** Git blob checks matched the
+relay client, listener, early-close helper, and original test to Pass 2A.
+Normal timestamped localhost runs on both versions passed 33 tests and
+15 subtests and showed the worker publish `Connected` immediately after
+the successful legacy poll was read and parsed. A separate probe showed
+the installed PySide6 `QTest.qWait` holding Python execution while a
+worker was ready. With a temporarily wider interpreter thread-switch
+interval, the original test missed the unchanged three-second deadline
+on both versions, then reached `Connected` once polling stopped. This
+demonstrates a pre-existing test scheduling defect; it does not prove
+the exact instruction timing of the earlier full-run failure. The test
+now waits on a thread-safe event set by the real worker's `Connected`
+notification. The original deadline, status, routing, headers, and
+configuration assertions remain; no production relay code changed.
+
+The corrected fallback passed under the same controlled schedule. The focused
+Soundboard, loopback HTTP, and async Automation checks passed 57 tests and
+19 subtests. The first uninterrupted gate passed 2,026 tests and 561 subtests
+(exit 0). The second stopped after the 25% progress marker with Windows
+`0xC0000005` (exit `-1073741819`) constructing the Raid page's
+`QNetworkAccessManager` during MainWindow setup, before the Soundboard group.
+No matching Windows Application Error/Reporting record was found for the
+test process. The Python trace matches the historical Raid construction site,
+but does not establish the native cause. Logs and exit codes are in
+`.test-tmp/pass2b-relay-gates-1f6d0cd8b654494e994727c28d3c1546/`.
+The acceptance gate remains blocked; no fresh package, commit, or push.
+
+A 560-case debugger replay through the latest failure region passed 560
+tests and 140 subtests, exit 0. It did not reproduce Raid or produce a
+native fault stack. Its test order and debugger log are preserved in
+`.test-tmp/pass2b-debug-raid-after-relay-fixture-610f8431-d7b0-4745-9a0c-d53505038889/`.
+The same 560-case replay with a hardware watchpoint on the GUI-thread
+slot passed 560 tests and 140 subtests (exit 0). The watchpoint armed and
+recorded no write during the run; Raid did not fault. This does not prove
+that the historical Raid fault shares or does not share the earlier
+thread-ownership mechanism. See `.test-tmp/pass2b-debug-raid-gui-thread-watch-66c154d6-88fc-42e9-b03f-3b210634d0d9/`.
+
+**2026-12-11 — Unattached full gate with Windows Error Reporting.** A
+per-executable LocalDumps entry scoped Windows minidumps to a uniquely
+named copy of the same Python 3.13.14 interpreter, using the existing
+virtual environment and a disposable profile. The uninterrupted run
+finished with 2,025 passes, 561 passing subtests, and one failure (exit 1).
+MainWindow and Soundboard passed. Raid did not crash and no dump was
+created. The Windows single-instance forced-termination test saw `Active`
+instead of `Abnormal` after the owner process exited. The test and its
+diagnostics code match Pass 2A. The Windows liveness probe currently uses
+`os.kill(pid, 0)`; in this CPython runtime zero is `CTRL_C_EVENT`, and
+the Windows branch calls `GenerateConsoleCtrlEvent`, not a liveness
+query. This establishes a separate diagnostics defect, not the precise
+console conditions that exposed it on this invocation or any cause of
+the historical Raid crash. No product code was changed. The log and exit
+code are in `.test-tmp/pass2b-wer-gates-3e44a9fc0e96452090e82df4b49575ce/`.
+The second gate and fresh package remain blocked.
+
+**2026-12-11 — Windows diagnostics liveness correction.** Diagnostics now
+opens Windows processes with synchronization and limited query access, checks
+exit state without waiting, and compares creation time with the existing
+marker timestamp before treating a live PID as the previous owner. Access
+denial or unavailable identity stays `Unknown`; a missing marker is `Clean`,
+a verified owner is `Active`, and a stale marker from an exited or replaced
+owner is `Abnormal`. No process signal, marker format, or mutex change is
+required. The forced-termination test now waits for the real test owner PID
+reported by the child, not the Windows venv redirector PID. A local probe
+verified that those PIDs differ with the standard venv launcher. These
+corrections are separate from the unresolved Raid native access violation.
+
+The standard focused run passed 69 tests and 21 subtests, including the
+Soundboard and Automation checks. The WER-enabled interpreter independently
+passed 30 diagnostics and single-instance tests and six subtests. The first
+uninterrupted full gate reported a MainWindow failure marker, then exited
+with `0xC0000005` (exit `-1073741819`) during construction of the Twitch
+Account page's `QNetworkAccessManager`, after the 31% progress marker. It
+did not reach a pytest summary or print the earlier failed assertion. This
+is not the Raid constructor call site; their native causes have not been
+established. No matching WER event or local dump was produced despite the
+per-executable policy. The fault-handler log is in
+`.test-tmp/pass2b-liveness-final-49fe34faa94c486787cb26e327c141e4/`.
+The second full gate and fresh packaged acceptance were not run.
+
 **2026-12-06 — Hub 0.4 Twitch feature freeze declared.** The approved
 [roadmap](STREAMHOUSE_MASTER_REFERENCE.md#approved-hub-04-twitch-completion-order)
 is complete through Twitch acceptance and freeze. No confirmed Twitch defect

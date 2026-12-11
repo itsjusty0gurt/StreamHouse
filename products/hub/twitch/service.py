@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import partial
 from secrets import token_hex
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -933,15 +934,25 @@ class TwitchService:
         return user_id
 
     def resolve_user(self, reference: str) -> dict:
+        clean = self._clean_user_reference(reference)
+        _broadcaster_id, token = self._broadcaster_credentials()
+        return self._read_user(self.helix, token, clean)
+
+    @staticmethod
+    def _read_user(helix, token, clean: str) -> dict:
+        return helix.get_user_by_id(clean, token) if clean.isdigit() else helix.get_user(clean, token)
+
+    @staticmethod
+    def _clean_user_reference(reference: str) -> str:
         clean = reference.strip().lstrip("@")
         if not clean or clean == "--":
             raise ValueError("A Twitch user is required.")
-        _broadcaster_id, token = self._broadcaster_credentials()
-        return (
-            self.helix.get_user_by_id(clean, token)
-            if clean.isdigit()
-            else self.helix.get_user(clean, token)
-        )
+        return clean
+
+    def prepare_resolve_user(self, reference: str):
+        clean = self._clean_user_reference(reference)
+        _broadcaster_id, token, current = self._automation_read_identity()
+        return partial(self._read_user, self.helix, token, clean), current
 
     def get_account_profile(self, token: TwitchToken) -> dict:
         """Load the Twitch identity represented by an existing account token."""
@@ -956,38 +967,64 @@ class TwitchService:
         *,
         featured_only: bool = False,
     ) -> list[dict]:
-        target_user_id = self.resolve_user_id(target_reference)
-        _broadcaster_id, token = self._broadcaster_credentials()
-        return self.helix.get_clips(
-            target_user_id,
-            token,
-            featured_only=featured_only,
-        )
+        read, _ = self.prepare_user_clips(target_reference, featured_only=featured_only)
+        return read()
+
+    def prepare_user_clips(self, reference: str, *, featured_only: bool = False):
+        clean = self._clean_user_reference(reference)
+        _broadcaster_id, token, current = self._automation_read_identity()
+        helix = self.helix
+
+        def read():
+            user_id = clean if clean.isdigit() else str(helix.get_user(clean, token).get("id", ""))
+            if not user_id:
+                raise ValueError(f'Twitch user "{clean}" was not found.')
+            return helix.get_clips(user_id, token, featured_only=featured_only)
+
+        return read, current
 
     def get_user_information(self, target_reference: str) -> tuple[dict, dict]:
         """Return authoritative Twitch user and channel metadata for one target."""
-        user = self.resolve_user(target_reference)
-        user_id = str(user.get("id", "")).strip()
-        if not user_id:
-            raise ValueError("Twitch returned invalid user information.")
-        _broadcaster_id, token = self._broadcaster_credentials()
-        channel = self.helix.get_channel_information(user_id, token)
-        if channel is None:
-            raise ValueError("Twitch channel information was not found.")
-        return user, channel
+        read, _ = self.prepare_user_information(target_reference)
+        return read()
+
+    def prepare_user_information(self, reference: str):
+        clean = self._clean_user_reference(reference)
+        _broadcaster_id, token, current = self._automation_read_identity()
+        helix = self.helix
+        lookup = self._read_user
+
+        def read():
+            user = lookup(helix, token, clean)
+            user_id = str(user.get("id", "")).strip()
+            if not user_id:
+                raise ValueError("Twitch returned invalid user information.")
+            channel = helix.get_channel_information(user_id, token)
+            if channel is None:
+                raise ValueError("Twitch channel information was not found.")
+            return user, channel
+
+        return read, current
 
     def get_stream_information(self) -> dict | None:
         broadcaster_id, token = self._broadcaster_credentials()
         return self.helix.get_stream_information(broadcaster_id, token)
 
     def prepare_stream_information(self):
-        """Pin the read to this broadcaster/session; publishing is owner-side."""
+        broadcaster_id, token, current = self._automation_read_identity()
+        return partial(self.helix.get_stream_information, broadcaster_id, token), current
+
+    def _automation_read_identity(self):
+        """Capture one broadcaster identity for every request in a read task."""
         auth = self.auth
-        broadcaster_id, token = self._broadcaster_credentials()
-        auth_generation = auth.session_generation
+        auth_generation = auth.session_generation if auth is not None else None
         connection_generation = self._chat_connection_generation
         channel = self.broadcaster_user_id
-        lookup = self.helix.get_stream_information
+        token = auth.token if auth is not None else None
+        broadcaster_id = channel or (token.user_id if token is not None else "")
+        if token is None or not broadcaster_id:
+            raise ValueError("Sign in with your channel account first.")
+        token_user_id = token.user_id
 
         def is_current():
             return (
@@ -995,9 +1032,11 @@ class TwitchService:
                 and auth.session_generation == auth_generation
                 and self._chat_connection_generation == connection_generation
                 and self.broadcaster_user_id == channel
+                and auth.token is not None
+                and auth.token.user_id == token_user_id
             )
 
-        return lambda: lookup(broadcaster_id, token), is_current
+        return broadcaster_id, token, is_current
 
     def get_followed_live_channels(self) -> list[dict]:
         token = self.auth.token if self.auth is not None else None
@@ -1017,14 +1056,16 @@ class TwitchService:
         return self.helix.get_channel_information(broadcaster_id, token)
 
     def get_follow_relationship(self, user_id: str) -> dict | None:
-        broadcaster_id, token = self._broadcaster_credentials()
+        read, _ = self.prepare_follow_relationship(user_id)
+        return read()
+
+    def prepare_follow_relationship(self, user_id: str):
+        broadcaster_id, token, current = self._automation_read_identity()
         if "moderator:read:followers" not in set(token.scopes):
             raise PermissionError(
                 "Follow information requires the moderator:read:followers permission."
             )
-        return self.helix.get_follow_relationship(
-            broadcaster_id, user_id, token
-        )
+        return partial(self.helix.get_follow_relationship, broadcaster_id, user_id, token), current
 
     def channel_display_name(self) -> str:
         return self.broadcaster_display_name or self.channel or "the channel"
