@@ -140,6 +140,87 @@ overwrite the maintainer's repairs during implementation or upgrade testing.
 | **3C — Paired stores, Restore, and transfer** | Route paired-store work through Core, preserve the dependency graph and recovery copies, and use restart-to-apply for Restore. Keep same-identity DPAPI data protected; portable archives exclude secrets. | Selected restore/transfer and paired-store crash tests; no old permissions, unrelated writes, or credential resurrection. |
 | **3D — Combined qualification** | Run the combined fault matrix, uninterrupted full regression, and isolated package checks without using production profiles. | Installer and portable scenarios, released binary boundaries, archive retention, and Windows storage durability qualification. |
 
+### Pass 3B released input matrix (partial qualification)
+
+The four Windows installers published on the [Hub Releases page](https://github.com/itsjusty0gurt/StreamHouse/releases)
+were verified against the published SHA-256 digests. The actual embedded Hub
+executables were extracted without installing; their bundled serializers were
+run in disposable subprocesses, without invoking old startup or native settings.
+
+| Shipped Alpha | Core/Automation evidence | Chatter history and group boundary | Additional published owners |
+| --- | --- | --- | --- |
+| `0.1.0` (tag `v0.1.0-alpha`) | Routines v5, Core triggers v2, queues v1, Variables v3 | Chatter v8, with inline manual groups | No Music triggers, user group store, Quick Actions or module enablement |
+| `0.2.0-alpha` | Same | Chatter v9 with separate user groups v1; v8 reader present | Music triggers v1 |
+| `0.2.1-alpha` | Same | Same | Same |
+| `0.3.0-alpha` | Same | Same | Quick Actions v2 (v1 reader present); module enablement v1 |
+
+All four also contain settings v4, Twitch triggers v4, First Message v2,
+commands v6, and Counter index and values v2. A matching number is not by
+itself proof of compatibility; for example, shipped Twitch trigger catalogs
+do not include later events that use the same schema header. Native Qt
+preferences are separate from the profile directory in the published builds.
+
+`ProfileMigration` adds a cold-profile activation boundary, not another
+runtime reader. It accepts a complete validated candidate from a migration
+builder; the original source is locked and rechecked without writing to it.
+Candidates live under an internal sibling path rejected by writable startup.
+A durable pending receipt names the only stage eligible for a no-replacement
+same-volume Windows rename. Restart checks its contents and identity before
+replay. A completed receipt checks identity rather than comparing later
+legitimate edits. A missing completed destination blocks reimport. This
+protects against process interruption, not independently qualified power loss.
+
+**Automatic startup migration is not enabled yet.** In 0.1 Chatters, an
+explicit `Viewers` assignment prevented automatic placement in `Regulars`
+but did not override bot detection or live moderator, VIP and subscriber
+precedence. Omitting Regulars membership once does not retain that decision:
+the current group owner can re-add the membership during observation. An
+ordinary custom group can keep the label but cannot affect that classification.
+The approved mapping uses an editable, protected membership keyed by stable
+Twitch user ID in the current v1 user group store. Bots and Twitch-role
+precedence are unchanged. The shipped 0.2 migration already omitted `Viewers`; if only a
+later v9 profile remains, its missing override cannot be inferred reliably.
+
+The staged builder validates the current dependency graph, keeps the legacy
+root and its archives out of active retention, preserves DPAPI ciphertext by
+role, and checks the native settings projection with a fresh read. Tagged
+Alpha code identifies audio as a user-selected file and Soundboard web assets
+as shipped resources, not profile-managed copies; fixture audio stays at its
+original path. Unknown on-disk data still blocks rather than being discarded.
+Production startup wiring, native-source ownership across simultaneous legacy
+launches, old-archive Restore qualification, and cleanup implementation are
+not part of this checkpoint.
+
+### Recovery evidence retention and cleanup contract
+
+- **Pending:** retain the exact anchored journal or migration candidate and its
+  decision record until recovery completes. If validation fails, preserve them
+  and block startup; age, failed validation, and apparent file duplication are
+  not grounds for deletion. Never rebuild a pending stage from the legacy root.
+- **Completed:** after verifying the published data and atomically recording
+  completion, retain only the opaque profile/operation identity and completion
+  state needed for replay prevention. In particular, retain the migration
+  receipt even if the destination disappears; do not keep private before/after
+  images, credential fingerprints, or a second staged profile as history.
+  Cleanup may remove the exact inactive payload after verifying its identity
+  and retired authorization while holding the canonical lock. If cleanup is
+  interrupted, restart rechecks the same authority before resuming it.
+- **Abandoned preparation:** establish a verifiable, scoped ownership marker
+  before writing private staged data. With the canonical lock held, remove
+  only coordinator-owned work proven never to have been anchored, following
+  no links and never using age/name as sole proof. Unknown, redirected, or
+  malformed evidence is not deleted automatically. A cleanup failure is a
+  sanitized diagnostic, not consent to erase unrelated data or reuse a stage.
+- **Outside the policy:** original legacy profiles, user-selected files,
+  quarantines, and verified recovery backups are not temporary transaction
+  payloads and must never be pruned by either coordinator. Portable backups
+  and support bundles continue to exclude runtime recovery evidence. Before
+  connecting ordinary runtime writers, test interruption during cleanup and
+  ensure privacy deletion cannot leave replayable or unnecessary private copies.
+
+This is the cleanup contract, not a claim that the current checkpoint
+automatically prunes existing journals or stages.
+
 ### Pass 3A protocol
 
 See [ADR 0004](../decisions/0004-durable-profile-transactions.md) for the

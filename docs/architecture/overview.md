@@ -1025,8 +1025,10 @@ it does not own a parallel user, moderation, or counter store. User-defined
 many-to-many memberships use one authoritative `UserGroupStore` v1 domain keyed
 by stable Twitch user and group IDs. Protected system groups and custom groups
 share this store and query service. Bots drives bot filtering; Regulars is
-derived from observed participation. Automatic is not a group and Viewers is a
-display fallback, so neither is persisted as redundant membership. Automation
+derived from observed participation. Viewers is a display fallback; an explicit
+legacy Viewers designation becomes membership of a protected, editable
+Regulars suppression group in the same v1 payload. It blocks local automatic
+classification without changing Twitch roles or bot status. Automation
 stores only the group ID; rename therefore preserves references and deletion
 leaves them visibly unresolved.
 Selected-viewer
@@ -1903,6 +1905,15 @@ images. Archive creation refuses a pending transaction. The first slice
 exposes a cold-profile coordinator only; the legacy import path, paired
 runtime writers, Restore publication, and transfer are not migrated yet.
 See the [independent Pass 3 slices](hub-profile-compatibility-proposal.md#pass-3-slices).
+
+Pass 3B adds an internal Windows staging and activation coordinator in
+`products/hub/core/profile_migration.py`. This is separate from the in-profile
+transaction journal: the target does not yet exist, and a receipt in a
+reserved sibling directory authorizes only a verified candidate. Hub rejects
+that work directory as a writable profile. A completed receipt prevents
+legacy reimport if the target later disappears. The legacy startup admission
+block remains in place until a full, lossless released-profile builder is
+qualified. See the [released input matrix](hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix-partial-qualification).
 
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 

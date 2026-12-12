@@ -13,6 +13,7 @@ from products.hub.twitch.tasks import TwitchAutomationTask
 from products.hub.twitch.user_groups import (
     SYSTEM_BOTS_GROUP_ID,
     SYSTEM_REGULARS_GROUP_ID,
+    SYSTEM_REGULAR_SUPPRESSION_ID,
     UserGroupService,
     UserGroupStore,
 )
@@ -170,7 +171,10 @@ class UserGroupStoreTests(unittest.TestCase):
         self.assertEqual(saved["chatters"]["bot-1"]["roles"], ["Moderator"])
         self.assertTrue(self.service.is_bot("bot-1"))
         self.assertTrue(self.service.is_regular("regular-1"))
-        self.assertEqual(self.service.groups_for_user("viewer-1"), ())
+        self.assertEqual(
+            [group.group_id for group in self.service.groups_for_user("viewer-1")],
+            [SYSTEM_REGULAR_SUPPRESSION_ID],
+        )
         safety = chatter_path.parent / "migrations" / "twitch_chatters-v8-safety.json"
         self.assertEqual(json.loads(safety.read_text(encoding="utf-8")), original)
 
@@ -181,6 +185,27 @@ class UserGroupStoreTests(unittest.TestCase):
         self.assertEqual(second_chatter.loaded_schema_version, ChatterHistoryStore.VERSION)
         self.assertEqual(second_chatter.legacy_manual_groups, {})
         self.assertIn(SYSTEM_BOTS_GROUP_ID, second_store.memberships["bot-1"])
+        second_service = UserGroupService(second_store)
+        with patch.object(second_chatter, "qualifies_as_regular", return_value=True):
+            second_service.sync_chatter_record(second_chatter, "viewer-1", observed_bot=True)
+            self.assertFalse(second_service.is_regular("viewer-1"))
+            self.assertNotIn("viewer-1", second_service.member_ids(SYSTEM_REGULARS_GROUP_ID))
+            self.assertTrue(second_service.is_bot("viewer-1"))
+            second_service.remove_member(SYSTEM_REGULAR_SUPPRESSION_ID, "viewer-1")
+            second_service.sync_chatter_record(second_chatter, "viewer-1")
+            self.assertTrue(second_service.is_regular("viewer-1"))
+
+    def test_regular_override_keeps_existing_custom_group_names_and_user_deletion(self) -> None:
+        same_name = self.service.create_group("Never auto-classify as Regular")
+        self.service.assign_member(same_name.group_id, "42")
+        self.service.apply_released_assignments({"42": "Viewers"})
+        self.store.save()
+        self.assertEqual(self.service.get_group(same_name.group_id), same_name)
+        override = self.service.get_group(SYSTEM_REGULAR_SUPPRESSION_ID)
+        self.assertNotEqual(same_name.name, override.name)
+        self.assertTrue(override.membership_editable)
+        self.service.remove_user("42")
+        self.assertFalse(self.service.is_member("42", SYSTEM_REGULAR_SUPPRESSION_ID))
 
     def test_v8_without_manual_assignments_still_migrates_once(self) -> None:
         chatter_path = self.root / "memory" / "twitch_chatters.json"

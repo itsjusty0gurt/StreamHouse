@@ -257,6 +257,12 @@ journals cannot replay. Migration, runtime paired-store writes, Restore
 publication, and transfer do not use the coordinator yet. See the
 [Pass 3 protocol](architecture/hub-profile-compatibility-proposal.md#pass-3a-protocol).
 
+Pass 3B's initial migration coordinator activates a verified sibling stage
+without replacing a destination; a separate receipt prevents reimport after
+completion. Automatic startup import stays disabled until complete released
+profile conversion is qualified. See the
+[released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix-partial-qualification).
+
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible
 data. Credentials, chat/message history, logs, diagnostics, and AI-owned data

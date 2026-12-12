@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -80,6 +81,50 @@ def _ini(path: Path) -> QSettings:
     settings = QSettings(str(path), QSettings.Format.IniFormat)
     settings.setFallbacksEnabled(False)
     return settings
+
+
+def stage_legacy_preferences(read_native: Callable[[], QSettings], destination: Path) -> None:
+    """Copy a fresh, read-only native preferences snapshot into an inactive stage."""
+    def snapshot():
+        legacy = read_native()
+        values = {key: legacy.value(key) for key in legacy.allKeys()}
+        if legacy.status() != QSettings.Status.NoError:
+            raise ValueError("The legacy Hub preferences are not readable.")
+        return values
+
+    original = snapshot()
+    _validate_hub_preferences(original)
+    if original and destination.exists():
+        raise ValueError("The migration has two Hub preference sources.")
+    if not original:
+        if snapshot():
+            raise ValueError("Legacy Hub preferences changed during migration.")
+        return
+    staged = GuardedHubPreferences(destination)
+    for key, value in original.items():
+        staged.setValue(key, value)
+    staged.finish()
+    # Read through the live owner, not through the writer's in-memory Qt cache.
+    verified = GuardedHubPreferences(destination)
+    if snapshot() != original:
+        raise ValueError("Legacy Hub preferences changed during migration.")
+    def hub_value(key, value):
+        # Native QSettings stores integers as typed registry values; its INI
+        # backend stores scalar numbers and booleans as text. Compare only
+        # known keys using their authoritative Hub types.
+        if key in _INDICES:
+            return _as_integer(value)
+        if key in _BOOLEANS:
+            return value is True or value == "true"
+        if key in {_WIDTHS, _DOCKS}:
+            entries = value if isinstance(value, (tuple, list)) else [value]
+            return tuple(map(_as_integer, entries)) if key == _WIDTHS else tuple(entries)
+        return type(value), value
+
+    if (not destination.is_file() or original.keys() != verified._values.keys()
+        or any(hub_value(key, value) != hub_value(key, verified._values[key])
+               for key, value in original.items())):
+        raise ValueError("Legacy Hub preferences could not be preserved exactly.")
 
 
 class GuardedHubPreferences:

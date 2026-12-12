@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
 SYSTEM_BOTS_GROUP_ID = "streamhouse.system.bots"
 SYSTEM_REGULARS_GROUP_ID = "streamhouse.system.regulars"
+SYSTEM_REGULAR_SUPPRESSION_ID = "streamhouse.system.never_auto_regular"
+_REGULAR_SUPPRESSION_LABEL = "Never auto-classify as Regular"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +95,9 @@ class UserGroupStore:
         for required in SYSTEM_GROUPS:
             if groups.get(required.group_id) != required:
                 raise ValueError(f'The protected system group "{required.name}" is invalid or missing.')
+        override = groups.get(SYSTEM_REGULAR_SUPPRESSION_ID)
+        if override is not None and (override.kind != "system" or not override.protected or not override.membership_editable):
+            raise ValueError("The protected Regulars override is invalid.")
 
         memberships: dict[str, set[str]] = {}
         for raw_user_id, raw_ids in raw_memberships.items():
@@ -224,18 +229,10 @@ class UserGroupService:
             user_id: set(group_ids)
             for user_id, group_ids in self.store.memberships.items()
         }
-        changed = self.sync_all_chatter_records(chatter, save=False)
-        for user_id, old_group in legacy.items():
-            if old_group == "Bots":
-                changed |= self.sync_system_membership(
-                    SYSTEM_BOTS_GROUP_ID, user_id, True
-                )
-            elif old_group == "Regulars":
-                changed |= self.sync_system_membership(
-                    SYSTEM_REGULARS_GROUP_ID, user_id, True
-                )
-
+        previous_groups = dict(self.store.groups)
         try:
+            changed = self.apply_released_assignments(legacy)
+            changed |= self.sync_all_chatter_records(chatter, save=False)
             if is_legacy_schema:
                 chatter.create_v8_migration_backup()
                 save_guarded_json_batch((
@@ -248,8 +245,34 @@ class UserGroupService:
             elif changed or not self.store.path.exists():
                 self.store.save()
         except Exception:
+            self.store.groups = previous_groups
             self.store.memberships = previous_memberships
             raise
+
+    def apply_released_assignments(self, legacy: dict[str, str]) -> bool:
+        """Project published manual designations into the current group owner."""
+        changed = False
+        for user_id, old_group in legacy.items():
+            if old_group == "Bots":
+                changed |= self.sync_system_membership(
+                    SYSTEM_BOTS_GROUP_ID, user_id, True
+                )
+            elif old_group == "Regulars":
+                changed |= self.sync_system_membership(
+                    SYSTEM_REGULARS_GROUP_ID, user_id, True
+                )
+            elif old_group == "Viewers":
+                key = SYSTEM_REGULAR_SUPPRESSION_ID
+                if key not in self.store.groups:
+                    names = {group.name.casefold() for group in self.store.groups.values()}
+                    label = _REGULAR_SUPPRESSION_LABEL
+                    suffix = 2
+                    while label.casefold() in names:
+                        label = f"{_REGULAR_SUPPRESSION_LABEL} ({suffix})"
+                        suffix += 1
+                    self.store.groups[key] = UserGroup(key, label, "system", True, True)
+                changed |= self.sync_system_membership(key, user_id, True)
+        return changed
 
     def sync_chatter_record(
         self,
@@ -278,7 +301,8 @@ class UserGroupService:
             changed |= self.sync_system_membership(
                 SYSTEM_BOTS_GROUP_ID, record.user_id, True
             )
-        if chatter.qualifies_as_regular(record.user_id) is True:
+        if (not self.is_member(record.user_id, SYSTEM_REGULAR_SUPPRESSION_ID)
+            and chatter.qualifies_as_regular(record.user_id) is True):
             changed |= self.sync_system_membership(
                 SYSTEM_REGULARS_GROUP_ID, record.user_id, True
             )
@@ -347,7 +371,9 @@ class UserGroupService:
         self._save_or_rollback(rollback)
 
     def is_member(self, user_id: str, group_id: str) -> bool:
-        return str(group_id).strip() in self.store.memberships.get(str(user_id).strip(), set())
+        key = str(group_id).strip()
+        groups = self.store.memberships.get(str(user_id).strip(), set())
+        return key in groups and not (key == SYSTEM_REGULARS_GROUP_ID and SYSTEM_REGULAR_SUPPRESSION_ID in groups)
 
     def is_bot(self, user_id: str) -> bool:
         return self.is_member(user_id, SYSTEM_BOTS_GROUP_ID)
@@ -356,16 +382,15 @@ class UserGroupService:
         return self.is_member(user_id, SYSTEM_REGULARS_GROUP_ID)
 
     def groups_for_user(self, user_id: str) -> tuple[UserGroup, ...]:
-        group_ids = self.store.memberships.get(str(user_id).strip(), set())
-        return tuple(group for group in self.list_groups() if group.group_id in group_ids)
+        return tuple(group for group in self.list_groups() if self.is_member(user_id, group.group_id))
 
     def member_ids(self, group_id: str) -> tuple[str, ...]:
         self._require_group(group_id)
         return tuple(
             sorted(
                 user_id
-                for user_id, group_ids in self.store.memberships.items()
-                if str(group_id).strip() in group_ids
+                for user_id in self.store.memberships
+                if self.is_member(user_id, group_id)
             )
         )
 

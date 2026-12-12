@@ -291,9 +291,11 @@ thread.
   One unified user-group domain stores protected system groups and custom groups
   in `memory/user_groups.json` schema v1. Memberships are many-to-many and keyed
   by stable Twitch user ID. Bots drives chat, memory, and counter bot filtering;
-  Regulars is maintained from observed participation. Automatic was a mode, not
-  a group, and Viewers is the display fallback rather than redundant persisted
-  membership. Renaming a custom group preserves its stable ID; Automation's
+  Regulars is maintained from observed participation. Viewers is the display
+  fallback. Where a legacy profile had explicit Viewers assignments, Users
+  exposes the protected **Never auto-classify as Regular** group: edit its
+  memberships to keep or clear that override. It does not override bot
+  detection or Twitch roles. Renaming a custom group preserves its stable ID; Automation's
   User Is In Group condition references that ID rather than its display name.
 - **Automation > Commands** hosts Twitch command authoring while the Twitch
   module owns command persistence, matching, permissions, cooldowns, context,
@@ -347,8 +349,8 @@ Chatter records require the current management-only schema v9. It persists
 stable identity, observed bot metadata, known Twitch status,
 first/last seen, and aggregate participation counts. It rejects message text,
 message samples, memories/evidence, private notes, and timeline content; schema
-v8 is a released migration input: Hub creates a safety copy, moves useful Bots
-and Regulars assignments into the unified group store, preserves unrelated
+v8 is a released migration input: Hub preserves the original, projects explicit
+Bots, Regulars and Viewers assignments into the unified group store, preserves unrelated
 chatter fields, and then writes only schema v9 without `manual_group`. There is
 no runtime fallback to the old field. Schema v7 was discarded before Alpha
 rather than migrated. Activity history requires schema v2 and uses

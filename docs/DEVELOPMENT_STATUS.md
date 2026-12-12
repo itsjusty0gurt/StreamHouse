@@ -51,6 +51,47 @@
 
 ## Active development focus
 
+**2026-12-11 — Core Data Integrity Pass 3B in progress; automatic migration
+remains disabled.** Pass 3A was pushed as implementation checkpoint
+`a6191416`, not final acceptance. All four public Alpha installers were
+matched to their published SHA-256 digests and the actual embedded store
+serializers exercised on disposable profiles. The
+[released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix-partial-qualification)
+records compatibility findings. The isolated 3B coordinator stages outside
+the writable destination, checks source and candidate generations, and
+replays only a recorded migration decision. It never replaces an existing
+destination, reimports a missing completed destination, or rewrites the
+legacy source. Core trigger v2 conversion preserves IDs and routine links.
+Interrupted preparation, process exit after the durable decision and after
+activation, stale candidate rejection, and repeat launch behavior have
+focused coverage. The wider focused gate passed **172 tests and 14
+subtests**. The final migration-specific rerun passed **14 tests**, including
+all four artifact-backed cases and the reserved-work-directory source
+guard. Compilation and the diff check passed.
+
+**Follow-up:** the maintainer approved preserving the explicit 0.1 `Viewers`
+choice as the editable, protected **Never auto-classify as Regular** membership
+in the current Twitch group store. The isolated builder projects v8 into
+v9 without `manual_group`, retaining the same user IDs and leaving bot and
+Twitch role precedence unchanged. Releasing the override permits future
+automatic classification. A later v9 file cannot independently recover an
+override that a prior public upgrade already omitted.
+
+The builder now stages recognized owners as a complete candidate, leaves
+legacy archives outside current writable retention, separately checks all
+four DPAPI role paths, and preserves native preferences by comparing both
+source generations and the staged values. Its released-artifact fixtures
+exercise routine/task/trigger/queue IDs, counters, Variables, protected
+credentials, native preferences, and external audio without moving it.
+The combined focused gate passed **213 tests and 41 subtests** (exit 0);
+Python compilation and `git diff --check` passed. It ran all four released
+artifact cases without starting the legacy GUI or authenticating.
+The [recovery evidence contract](architecture/hub-profile-compatibility-proposal.md#recovery-evidence-retention-and-cleanup-contract)
+distinguishes live recovery payloads, completed receipts and abandoned work.
+Automatic startup remains blocked pending packaged whole-profile startup,
+historical archive qualification and interruption-safe cleanup enforcement.
+No production profile was opened or written. Pass 3C has not begun.
+
 **2026-12-11 — Core Data Integrity Pass 3A implementation checkpoint; not
 final acceptance.** Branch `codex/hub-data-integrity-pass-3` starts at accepted
 Pass 2 `2ee1511e`. [ADR 0004](decisions/0004-durable-profile-transactions.md)

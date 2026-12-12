@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from products.hub.core.single_instance import HubInstanceLock
 
 PROFILE_DIRECTORY = "Streamhouse Hub Profiles"
+MIGRATION_WORK_PREFIX = ".hub-profile-migration-"
 MANIFEST_FILENAME = "profile.json"
 STORAGE_EPOCH = 1
 INVENTORY_CAPABILITY = "established-stores-v1"
@@ -144,6 +145,8 @@ def resolve_profile(explicit: Path | None) -> tuple[Path, Path, bool]:
     default = local.resolve() / PROFILE_DIRECTORY / "default"
     root = default if selected is None else selected
     root = root.expanduser().resolve()
+    if any(part.casefold().startswith(MIGRATION_WORK_PREFIX) for part in root.parts):
+        raise ProfileStartupBlocked("A migration work directory cannot be opened as a writable profile.")
     if root == legacy or root.is_relative_to(legacy) or legacy.is_relative_to(root):
         raise ProfileStartupBlocked("The selected location overlaps the legacy Hub profile.")
     if selected is None and not root.is_relative_to(local.resolve() / PROFILE_DIRECTORY):
@@ -426,7 +429,7 @@ def admit_profile(
         return inventory
     if entries or (is_default and _entries(legacy)):
         raise ProfileStartupBlocked(
-            "Existing Hub data needs a staged upgrade. This Pass 1 build does not migrate it. "
+            "Existing Hub data needs a staged upgrade. Automatic migration is not enabled in this build. "
             "Keep the existing profile intact and use an empty disposable profile for testing."
         )
     atomic_write_bytes(manifest, json.dumps({
