@@ -7,11 +7,8 @@ from typing import Callable, Mapping
 
 from products.hub.automation.variable_registry import validate_variable_name
 from shared.streamhouse_runtime.json_store import (
+    GuardedJsonStore,
     UnsupportedJsonSchemaError,
-    atomic_write_bytes,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -29,6 +26,7 @@ class CustomVariableStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "automation" / "variables.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.global_values: dict[str, str] = {}
         self.session_values: dict[str, str] = {}
         self.global_metadata: dict[str, dict[str, str]] = {}
@@ -48,66 +46,25 @@ class CustomVariableStore:
             callback(name)
 
     def load(self) -> Mapping[str, str]:
+        loaded, metadata = self._storage.load() or ({}, {})
         self.session_values = {}
         self.session_metadata = {}
-        if not json_store_exists(self.path):
-            self.global_values = {}
-            self.global_metadata = {}
-            return self.values()
-        loaded, metadata = load_validated_json(self.path, self._parse_payload)
         self.global_values = loaded
         self.global_metadata = metadata
         return self.values()
 
     def load_for_startup(self) -> Mapping[str, str]:
-        """Load schema v3 or durably reset discarded pre-Alpha variables."""
-        if not json_store_exists(self.path):
-            self.global_values = {}
-            self.global_metadata = {}
-            self.session_values = {}
-            self.session_metadata = {}
-            self.save()
-            return self.values()
-        try:
-            values = self.load()
-        except UnsupportedJsonSchemaError:
-            backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-            if backup_path.exists():
-                try:
-                    load_validated_json(backup_path, self._parse_payload)
-                except (OSError, TypeError, ValueError):
-                    pass
-                else:
-                    atomic_write_bytes(self.path, backup_path.read_bytes())
-                    return self.load()
-            self.global_values = {}
-            self.global_metadata = {}
-            self.session_values = {}
-            self.session_metadata = {}
-            self.save()
-            self.save()
-            return self.values()
-        self._repair_recovery_copy()
-        return values
-
-    def _repair_recovery_copy(self) -> None:
-        backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-        if not backup_path.exists():
-            return
-        try:
-            load_validated_json(backup_path, self._parse_payload)
-        except (OSError, TypeError, ValueError):
-            atomic_write_bytes(backup_path, self.path.read_bytes())
+        return self.load()
 
     def _parse_payload(
         self, payload: object
     ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
         if not isinstance(payload, dict):
             raise ValueError("Automation variables must contain a JSON object.")
-        version = int(payload.get("version", 0))
-        if version != self.VERSION:
+        version = payload.get("version")
+        if type(version) is not int or version != self.VERSION:
             raise UnsupportedJsonSchemaError(
-                "Automation variable data uses a discarded pre-alpha schema and must be reset."
+                "Unsupported Automation variable format."
             )
         raw_values = payload.get("global", {})
         if not isinstance(raw_values, dict):
@@ -230,8 +187,7 @@ class CustomVariableStore:
         return deleted
 
     def save(self) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {
                 "version": self.VERSION,
                 "global": dict(sorted(self.global_values.items())),

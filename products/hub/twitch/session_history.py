@@ -7,9 +7,7 @@ from typing import Any
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -45,17 +43,14 @@ class StreamSessionStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "memory" / "stream_sessions.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.sessions: list[StreamSession] = []
         self.current: StreamSession | None = None
         self.dirty = False
         self.retention_days = 365
 
     def load(self) -> None:
-        if not json_store_exists(self.path):
-            return
-        sessions, current, retention_days = load_validated_json(
-            self.path, self._parse_payload
-        )
+        sessions, current, retention_days = self._storage.load() or ([], None, 365)
         self.sessions = sessions
         self.current = current
         self.retention_days = retention_days
@@ -68,14 +63,16 @@ class StreamSessionStore:
             raise ValueError("Stream session history must be an object.")
         if int(values.get("version", 0)) != self.VERSION:
             raise UnsupportedJsonSchemaError(
-                "Stream session history uses a discarded pre-alpha schema and must be reset."
+                "Stream session history uses an unsupported schema version."
             )
         raw_sessions = values.get("sessions", [])
         if not isinstance(raw_sessions, list):
             raise ValueError("Stream sessions must be a list.")
         if any(not isinstance(value, dict) for value in raw_sessions):
             raise ValueError("Every stream session must be a JSON object.")
-        sessions = [StreamSession.from_dict(value) for value in raw_sessions[: self.LIMIT]]
+        if len(raw_sessions) > self.LIMIT:
+            raise ValueError("Stream session history exceeds the supported retention limit.")
+        sessions = [StreamSession.from_dict(value) for value in raw_sessions]
         current = values.get("current")
         if current is not None and not isinstance(current, dict):
             raise ValueError("Current stream session must be an object or null.")
@@ -101,7 +98,7 @@ class StreamSessionStore:
             "retention_days": self.retention_days,
             "sessions": [asdict(session) for session in self.sessions],
         }
-        atomic_write_json(self.path, payload)
+        self._storage.save(payload)
         self.dirty = False
 
     def prune(

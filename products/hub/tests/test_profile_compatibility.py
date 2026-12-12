@@ -41,7 +41,7 @@ def test_legacy_default_blocks_before_profile_or_diagnostics_are_created(roots):
 
 
 def test_fresh_root_admission_and_profile_preferences_are_process_local(roots):
-    from shared.streamhouse_runtime.qt_settings import HUB_APPLICATION_NAME, streamhouse_qsettings
+    from products.hub.core.preferences import hub_preferences
 
     root, legacy, is_default = roots
     assert root.parent.name == PROFILE_DIRECTORY and root != legacy
@@ -51,7 +51,7 @@ def test_fresh_root_admission_and_profile_preferences_are_process_local(roots):
     with bind_data_profile(root):
         assert user_data_root() == root
         assert "STREAMHOUSE_DATA_DIR" not in os.environ
-        assert Path(streamhouse_qsettings(HUB_APPLICATION_NAME).fileName()) == root / "hub-ui.ini"
+        assert Path(hub_preferences().fileName()) == root / "hub-ui.ini"
     admit_profile(root, legacy, is_default)
     assert (root / MANIFEST_FILENAME).read_bytes() == marker
     assert not legacy.exists()
@@ -153,12 +153,35 @@ def test_invalid_queues_do_not_reach_startup_reset(roots):
     assert _snapshot(root) == before
 
 
+@pytest.mark.parametrize("queue_file_exists", [False, True])
+def test_missing_assigned_queue_never_normalizes_routine_on_startup(roots, queue_file_exists):
+    from products.hub.automation.queues import AutomationQueueStore
+    from products.hub.automation.routines import RoutineStore
+
+    root, legacy, is_default = roots
+    admit_profile(root, legacy, is_default)
+    RoutineStore(root / "automation/routines.json").add("Linked", queue_id="missing-queue")
+    queue = AutomationQueueStore(root / "automation/queues.json")
+    if queue_file_exists:
+        queue.load()
+    before = _snapshot(root)
+    notices = []
+    assert main(data_root=root, diagnostics_factory=lambda _: pytest.fail("unexpected startup"),
+                notice=notices.append) == 1
+    assert "queues.json" in notices[0]
+    assert _snapshot(root) == before
+
+
 def test_saved_hub_settings_header_is_admitted_on_restart(roots):
     from products.hub.core.settings import AppSettings, SettingsStore
 
     root, legacy, is_default = roots
-    admit_profile(root, legacy, is_default)
-    SettingsStore(root / "config/settings.json").save(AppSettings())
+    from shared.streamhouse_runtime.paths import bind_data_profile
+    from shared.streamhouse_runtime.store_presence import bind_store_inventory
+
+    inventory = admit_profile(root, legacy, is_default)
+    with bind_data_profile(root), bind_store_inventory(inventory):
+        SettingsStore(root / "config/settings.json").save(AppSettings())
     before = _snapshot(root)
     admit_profile(root, legacy, is_default)
     assert _snapshot(root) == before

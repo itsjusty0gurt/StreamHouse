@@ -19,11 +19,8 @@ from products.hub.automation.variable_registry import (
     VariableDefinition,
     VariableSnapshot,
 )
+from products.hub.core.preferences import GuardedHubPreferences, hub_preferences
 from shared.streamhouse_runtime.logger import Logger
-from shared.streamhouse_runtime.qt_settings import (
-    HUB_APPLICATION_NAME,
-    streamhouse_qsettings,
-)
 from products.hub.version import HUB_VERSION
 
 
@@ -83,9 +80,9 @@ class MusicPlayerConfigStore:
     def __init__(
         self,
         *,
-        settings: QSettings | None = None,
+        settings: QSettings | GuardedHubPreferences | None = None,
     ) -> None:
-        self.settings = settings or streamhouse_qsettings(HUB_APPLICATION_NAME)
+        self.settings = settings if settings is not None else hub_preferences()
 
     def load(self) -> MusicPlayerConfig:
         return MusicPlayerConfig(

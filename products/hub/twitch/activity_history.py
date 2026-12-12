@@ -7,9 +7,7 @@ from typing import Any
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -71,13 +69,11 @@ class ActivityHistoryStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "memory" / "twitch_activity.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.entries: list[PersistedActivity] = []
 
     def load(self) -> list[PersistedActivity]:
-        if not json_store_exists(self.path):
-            self.entries = []
-            return []
-        entries = load_validated_json(self.path, self._parse_payload)
+        entries = self._storage.load() or []
         self.entries = entries
         return list(entries)
 
@@ -86,13 +82,15 @@ class ActivityHistoryStore:
             raise ValueError("Activity history must contain a JSON object.")
         if int(values.get("version", 0)) != self.VERSION:
             raise UnsupportedJsonSchemaError(
-                "Activity history uses a discarded pre-alpha schema and must be reset."
+                "Activity history uses an unsupported schema version."
             )
         raw_entries = values.get("events", [])
         if not isinstance(raw_entries, list):
             raise ValueError("Activity history events must be a list.")
         entries: list[PersistedActivity] = []
-        for value in raw_entries[: self.LIMIT]:
+        if len(raw_entries) > self.LIMIT:
+            raise ValueError("Activity history exceeds the supported retention limit.")
+        for value in raw_entries:
             if not isinstance(value, dict):
                 raise ValueError("Every activity event must be a JSON object.")
             try:
@@ -146,4 +144,4 @@ class ActivityHistoryStore:
             "version": self.VERSION,
             "events": [asdict(entry) for entry in self.entries],
         }
-        atomic_write_json(self.path, payload)
+        self._storage.save(payload)

@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import qInstallMessageHandler
 from PySide6.QtWidgets import QApplication, QCheckBox
-from shared.streamhouse_runtime.json_store import atomic_write_json
+from shared.streamhouse_runtime.json_store import atomic_write_bytes
 from products.hub.ui.variable_picker import VariablePickerDialog
 
 from products.hub.automation.routines import RoutineStore
@@ -243,11 +243,11 @@ class ChannelInformationPageTests(unittest.TestCase):
                 include, edit, update, error = self.page.social_rows["discord"]
                 edit.setText("discord.gg/new")
                 include.setChecked(True)
-                def fail_selected(path, payload):
+                def fail_selected(path, payload, **kwargs):
                     if path == failing_path:
                         raise OSError("Test disk failure")
-                    atomic_write_json(path, payload)
-                with patch("products.hub.twitch.channel_information.atomic_write_json",
+                    atomic_write_bytes(path, payload, **kwargs)
+                with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes",
                            side_effect=fail_selected):
                     update.click()
                 self.assertIn("Test disk failure", error.text())
@@ -272,14 +272,17 @@ class ChannelInformationPageTests(unittest.TestCase):
                      for target in paths for path in (target, target.with_suffix(target.suffix + ".bak"))}
         edit.setText("discord.gg/failed")
         include.setChecked(True)
-        def fail_information(path, payload):
+        def fail_information(path, payload, **kwargs):
             if path == self.information.path:
                 raise OSError("Test disk failure")
-            atomic_write_json(path, payload)
-        with patch("products.hub.twitch.channel_information.atomic_write_json", side_effect=fail_information):
+            atomic_write_bytes(path, payload, **kwargs)
+        with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes", side_effect=fail_information):
             update.click()
         for path, content in originals.items():
-            self.assertEqual(path.read_bytes() if path.exists() else None, content)
+            if content is None and path.suffix == ".bak" and path.exists():
+                self.assertEqual(path.read_bytes(), originals[path.with_suffix("")])
+            else:
+                self.assertEqual(path.read_bytes() if path.exists() else None, content)
         self.assertEqual(self.registry().resolve("socials.discord").value, "https://discord.gg/committed")
         self.assertIsNone(self.commands.default("socials"))
         self.assertTrue(update.isEnabled())

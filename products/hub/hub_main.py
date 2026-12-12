@@ -10,6 +10,7 @@ from products.hub.core.single_instance import HubInstanceLock, InstanceLockError
 from products.hub.version import HUB_VERSION
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.paths import bind_data_profile
+from shared.streamhouse_runtime.store_presence import bind_store_inventory
 
 
 def _show_startup_notice(message: str) -> None:
@@ -50,7 +51,7 @@ def main(
 
     try:
         try:
-            admit_profile(resolved_root, legacy, is_default)
+            inventory = admit_profile(resolved_root, legacy, is_default)
         except ProfileStartupBlocked as error:
             notice(f"Writable startup was blocked. The existing data was not changed.\n\n{error}")
             return 1
@@ -58,7 +59,7 @@ def main(
             notice("Writable startup was blocked because Hub could not safely access this profile.")
             return 1
 
-        with bind_data_profile(resolved_root):
+        with bind_data_profile(resolved_root), bind_store_inventory(inventory):
             diagnostics = diagnostics_factory(resolved_root)
             Logger.setup(
                 session_id=diagnostics.session_id,

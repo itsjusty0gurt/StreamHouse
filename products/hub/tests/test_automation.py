@@ -536,7 +536,7 @@ class AutomationServiceTests(unittest.TestCase):
     def test_failed_write_does_not_change_in_memory_editor_state(self) -> None:
         group = self.store.add_group("Original")
         with patch(
-            "products.hub.automation.routines.atomic_write_json",
+            "shared.streamhouse_runtime.json_store.atomic_write_bytes",
             side_effect=OSError("disk full"),
         ):
             with self.assertRaises(OSError):
@@ -569,7 +569,7 @@ class AutomationServiceTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+        with self.assertRaisesRegex(ValueError, "Unsupported routine schema"):
             self.store.load()
 
     def test_nested_if_round_trips_in_current_routine_schema(self) -> None:
@@ -760,7 +760,7 @@ class AutomationServiceTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+        with self.assertRaisesRegex(ValueError, "Unsupported routine schema"):
             self.store.load()
 
     def test_current_schema_never_invents_missing_persisted_identity(self) -> None:

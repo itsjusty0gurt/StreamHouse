@@ -9,9 +9,8 @@ from products.hub.automation.models import TriggerEvent
 from products.hub.automation.routines import RoutineStore
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    JsonDependencyMismatch,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 from products.hub.obs_service.models import ObsEvent
@@ -168,18 +167,16 @@ class ObsTriggerStore:
         self.path = path or user_data_root() / "obs" / "triggers.json"
         self.routine_store = routine_store or RoutineStore()
         self.triggers: list[ObsAutomationTrigger] = []
+        self._storage = GuardedJsonStore(
+            self.path, self._parse_payload,
+            backup_parser=lambda value: self._parse_payload(value, check_links=False),
+        )
 
     def load(self) -> list[ObsAutomationTrigger]:
-        if not self.routine_store.routines and self.routine_store.path.exists():
-            self.routine_store.load()
-        if not json_store_exists(self.path):
-            self.triggers = []
-            return []
-        loaded = load_validated_json(self.path, self._parse_payload)
-        self.triggers = loaded
-        return list(loaded)
+        self.triggers = self._storage.load() or []
+        return list(self.triggers)
 
-    def _parse_payload(self, payload: object) -> list[ObsAutomationTrigger]:
+    def _parse_payload(self, payload: object, *, check_links: bool = True) -> list[ObsAutomationTrigger]:
         if not isinstance(payload, dict):
             raise ValueError("OBS triggers must contain a JSON object.")
         version = payload.get("version")
@@ -194,22 +191,24 @@ class ObsTriggerStore:
         for value in values:
             if not isinstance(value, dict):
                 raise ValueError("Every OBS trigger must be a JSON object.")
+            if value.get("event_type") not in OBS_TRIGGER_TYPES:
+                raise UnsupportedJsonSchemaError("Unsupported OBS trigger event.")
             try:
                 if not isinstance(value.get("filters", {}), dict):
                     raise ValueError("OBS trigger filters must be a JSON object.")
                 trigger = ObsAutomationTrigger.from_dict(value)
                 self._validate(trigger)
-                routine = self.routine_store.get(trigger.routine_id)
-                if routine is None or trigger.trigger_id not in routine.trigger_ids:
-                    raise ValueError("OBS trigger has no linked routine.")
             except (TypeError, ValueError) as error:
                 raise ValueError("OBS trigger data contains an invalid trigger.") from error
+            if check_links:
+                routine = self.routine_store.get(trigger.routine_id)
+                if routine is None or trigger.trigger_id not in routine.trigger_ids:
+                    raise JsonDependencyMismatch("OBS trigger has no linked routine.")
             loaded.append(trigger)
         return loaded
 
     def save(self) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {"version": self.VERSION, "triggers": [asdict(item) for item in self.triggers]},
         )
 
@@ -231,6 +230,7 @@ class ObsTriggerStore:
         self._validate(trigger)
         if self.routine_store.get(routine_id) is None:
             raise ValueError("The selected routine no longer exists.")
+        self._storage.require_current()
         self.routine_store.link_trigger(routine_id, trigger.trigger_id)
         self.triggers.append(trigger)
         try:
@@ -281,6 +281,7 @@ class ObsTriggerStore:
         trigger = self.get(trigger_id)
         if trigger is None:
             return False
+        self._storage.require_current()
         self.routine_store.unlink_trigger(trigger.routine_id, trigger.trigger_id)
         self.triggers.remove(trigger)
         try:

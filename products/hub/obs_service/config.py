@@ -6,9 +6,7 @@ from typing import Any
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 from products.hub.core.secret_store import SecretStore
@@ -49,15 +47,17 @@ class ObsConnectionConfig:
 class ObsConfigStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "obs" / "connection.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.secret_store = SecretStore(
             self.path.with_name("password.dat"), "Streamhouse OBS password"
         )
 
     def load(self) -> tuple[ObsConnectionConfig, str]:
-        config = ObsConnectionConfig()
-        if json_store_exists(self.path):
-            config = load_validated_json(self.path, self._parse_payload)
+        config = self.load_config()
         return config, self.secret_store.load()
+
+    def load_config(self) -> ObsConnectionConfig:
+        return self._storage.load() or ObsConnectionConfig()
 
     @staticmethod
     def _parse_payload(payload: object) -> ObsConnectionConfig:
@@ -68,9 +68,23 @@ class ObsConfigStore:
             raise UnsupportedJsonSchemaError(
                 f"Unsupported OBS connection version {version}; expected 1."
             )
-        return ObsConnectionConfig.from_dict(payload)
+        host = payload.get("host", "127.0.0.1")
+        port = payload.get("port", 4455)
+        auto_connect = payload.get("auto_connect", False)
+        mute_input = payload.get("default_mute_input", "")
+        if (
+            not isinstance(host, str) or not host.strip() or len(host) > 255
+            or type(port) is not int or type(auto_connect) is not bool
+            or not isinstance(mute_input, str) or len(mute_input) > 255
+        ):
+            raise ValueError("Invalid OBS connection settings.")
+        config = ObsConnectionConfig(host, port, auto_connect, mute_input)
+        config.validate()
+        return config
 
     def save(self, config: ObsConnectionConfig, password: str) -> None:
         config.validate()
-        atomic_write_json(self.path, {"version": 1, **asdict(config)})
+        self._storage.require_current()
+        self.secret_store.require_current()
+        self._storage.save({"version": 1, **asdict(config)})
         self.secret_store.save(password)

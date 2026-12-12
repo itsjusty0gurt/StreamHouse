@@ -13,9 +13,8 @@ from products.hub.integrations.music_player import (
 )
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    JsonDependencyMismatch,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -61,17 +60,16 @@ class MusicTriggerStore:
         self.path = path or user_data_root() / "automation" / "music_triggers.json"
         self.routine_store = routine_store or RoutineStore()
         self.triggers: list[MusicAutomationTrigger] = []
+        self._storage = GuardedJsonStore(
+            self.path, self._parse_payload,
+            backup_parser=lambda value: self._parse_payload(value, check_links=False),
+        )
 
     def load(self) -> list[MusicAutomationTrigger]:
-        if not self.routine_store.routines and self.routine_store.path.exists():
-            self.routine_store.load()
-        if not json_store_exists(self.path):
-            self.triggers = []
-            return []
-        self.triggers = load_validated_json(self.path, self._parse_payload)
+        self.triggers = self._storage.load() or []
         return list(self.triggers)
 
-    def _parse_payload(self, payload: object) -> list[MusicAutomationTrigger]:
+    def _parse_payload(self, payload: object, *, check_links: bool = True) -> list[MusicAutomationTrigger]:
         if not isinstance(payload, dict):
             raise ValueError("Music triggers must contain a JSON object.")
         version = payload.get("version")
@@ -87,16 +85,18 @@ class MusicTriggerStore:
             if not isinstance(value, dict):
                 raise ValueError("Every Music trigger must be a JSON object.")
             trigger = MusicAutomationTrigger.from_dict(value)
+            if trigger.event_type not in MUSIC_TRIGGER_TYPES:
+                raise UnsupportedJsonSchemaError("Unsupported Music trigger event.")
             self._validate(trigger)
-            routine = self.routine_store.get(trigger.routine_id)
-            if routine is None or trigger.trigger_id not in routine.trigger_ids:
-                raise ValueError("Music trigger has no linked routine.")
+            if check_links:
+                routine = self.routine_store.get(trigger.routine_id)
+                if routine is None or trigger.trigger_id not in routine.trigger_ids:
+                    raise JsonDependencyMismatch("Music trigger has no linked routine.")
             loaded.append(trigger)
         return loaded
 
     def save(self) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {"version": self.VERSION, "triggers": [asdict(item) for item in self.triggers]},
         )
 
@@ -105,6 +105,7 @@ class MusicTriggerStore:
         self._validate(trigger)
         if self.routine_store.get(routine_id) is None:
             raise ValueError("The selected routine no longer exists.")
+        self._storage.require_current()
         self.routine_store.link_trigger(routine_id, trigger.trigger_id)
         self.triggers.append(trigger)
         try:
@@ -147,6 +148,7 @@ class MusicTriggerStore:
         trigger = self.get(trigger_id)
         if trigger is None:
             return False
+        self._storage.require_current()
         self.routine_store.unlink_trigger(trigger.routine_id, trigger.trigger_id)
         self.triggers.remove(trigger)
         try:

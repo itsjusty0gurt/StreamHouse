@@ -12,37 +12,41 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from products.hub.core.preferences import GuardedHubPreferences, hub_preferences
 from products.hub.core.window_geometry import fit_window_to_screen
-from shared.streamhouse_runtime.qt_settings import HUB_APPLICATION_NAME, streamhouse_qsettings
 
 
 class WindowStateStore:
     """Persist and restore main-window geometry and dock placement."""
 
-    def __init__(self, settings: QSettings | None = None) -> None:
-        self.settings = settings if settings is not None else streamhouse_qsettings(HUB_APPLICATION_NAME)
+    def __init__(self, settings: QSettings | GuardedHubPreferences | None = None) -> None:
+        self.settings = settings if settings is not None else hub_preferences()
 
     def restore(self, window: QMainWindow) -> bool:
         geometry = self.settings.value("window/main_geometry")
         restored = isinstance(geometry, QByteArray) and window.restoreGeometry(
             geometry
         )
+        if isinstance(geometry, QByteArray) and not restored:
+            self._block_invalid_layout()
         state = self.settings.value("window/main_state")
-        if isinstance(state, QByteArray):
-            window.restoreState(state)
+        if isinstance(state, QByteArray) and not window.restoreState(state):
+            self._block_invalid_layout()
         if restored:
             fit_window_to_screen(window)
         splitter = window.findChild(QSplitter, "twitchChannelSplitter")
         splitter_state = self.settings.value("window/channel_splitter")
         if splitter is not None and isinstance(splitter_state, QByteArray):
-            splitter.restoreState(splitter_state)
+            if not splitter.restoreState(splitter_state):
+                self._block_invalid_layout()
         memories_splitter = window.findChild(QSplitter, "memoriesSplitter")
         memories_state = self.settings.value("window/memories_splitter")
         if memories_splitter is not None and isinstance(
             memories_state,
             QByteArray,
         ):
-            memories_splitter.restoreState(memories_state)
+            if not memories_splitter.restoreState(memories_state):
+                self._block_invalid_layout()
         activity_filter = window.findChild(QComboBox, "activityFilterCombo")
         saved_filter = self.settings.value("window/activity_filter", "")
         if activity_filter is not None and saved_filter:
@@ -74,7 +78,8 @@ class WindowStateStore:
         if automation_splitter is not None and isinstance(
             automation_splitter_state, QByteArray
         ):
-            automation_splitter.restoreState(automation_splitter_state)
+            if not automation_splitter.restoreState(automation_splitter_state):
+                self._block_invalid_layout()
         for object_name, key in (
             ("automationTabs", "window/automation_tab"),
             ("automationEditorTabs", "window/automation_editor_tab"),
@@ -117,6 +122,10 @@ class WindowStateStore:
         if callable(restore_live):
             restore_live()
         return restored
+
+    def _block_invalid_layout(self) -> None:
+        if isinstance(self.settings, GuardedHubPreferences):
+            self.settings.block_writes()
 
     def save(self, window: QMainWindow) -> None:
         self.settings.setValue("window/main_geometry", window.saveGeometry())

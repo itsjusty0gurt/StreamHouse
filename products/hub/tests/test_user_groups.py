@@ -16,6 +16,7 @@ from products.hub.twitch.user_groups import (
     UserGroupService,
     UserGroupStore,
 )
+from shared.streamhouse_runtime.json_store import atomic_write_bytes
 
 
 class UserGroupStoreTests(unittest.TestCase):
@@ -76,16 +77,18 @@ class UserGroupStoreTests(unittest.TestCase):
     def test_malformed_data_is_preserved_and_not_silently_reset(self) -> None:
         self.path.parent.mkdir(parents=True)
         self.path.write_text('{"version":1,"groups":"bad","memberships":{}}')
+        before = self.path.read_bytes()
 
         with self.assertRaises(ValueError):
             self.store.load()
 
         corrupt = self.path.parent / "corrupt"
-        self.assertTrue(any(corrupt.glob("user_groups-*.json")))
+        self.assertFalse(corrupt.exists())
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_failed_atomic_save_rolls_back_memory(self) -> None:
         with patch(
-            "products.hub.twitch.user_groups.atomic_write_json",
+            "shared.streamhouse_runtime.json_store.atomic_write_bytes",
             side_effect=OSError("disk full"),
         ):
             with self.assertRaises(OSError):
@@ -225,7 +228,12 @@ class UserGroupStoreTests(unittest.TestCase):
         chatter = ChatterHistoryStore(chatter_path)
         chatter.load()
 
-        with patch.object(self.store, "save", side_effect=OSError("disk full")):
+        def fail_group(path, raw, **options):
+            if path == self.path:
+                raise OSError("disk full")
+            atomic_write_bytes(path, raw, **options)
+
+        with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes", side_effect=fail_group):
             with self.assertRaises(OSError):
                 self.service.migrate_chatter_store(chatter)
 
@@ -255,7 +263,12 @@ class UserGroupStoreTests(unittest.TestCase):
         chatter = ChatterHistoryStore(chatter_path)
         chatter.load()
 
-        with patch.object(chatter, "save", side_effect=OSError("disk full")):
+        def fail_chatter(path, raw, **options):
+            if path == chatter_path:
+                raise OSError("disk full")
+            atomic_write_bytes(path, raw, **options)
+
+        with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes", side_effect=fail_chatter):
             with self.assertRaises(OSError):
                 self.service.migrate_chatter_store(chatter)
 

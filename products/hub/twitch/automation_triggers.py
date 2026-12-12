@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 from collections import deque
-from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-import json
 from pathlib import Path
 import re
 from time import monotonic
@@ -15,9 +13,8 @@ from products.hub.automation.models import TriggerEvent
 from products.hub.automation.routines import RoutineStore
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    JsonDependencyMismatch,
 )
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.paths import user_data_root
@@ -424,25 +421,32 @@ class TwitchEventTriggerStore:
         self._raid_suppression_until: datetime | None = None
         self._raid_suppression_deadline: float | None = None
         self._monotonic = monotonic_clock
+        self._storage = GuardedJsonStore(
+            self.path, self._parse_payload,
+            backup_parser=lambda value: self._parse_payload(value, check_links=False),
+        )
+        self._first_message_storage = GuardedJsonStore(
+            self.first_message_state_path, self._parse_first_message_state,
+        )
 
     def load(self) -> list[TwitchEventAutomationTrigger]:
-        if not self.routine_store.routines and self.routine_store.path.exists():
-            self.routine_store.load()
-        if not json_store_exists(self.path):
-            self.triggers = []
-            self._load_first_message_state()
-            return []
-        loaded, suppression_enabled, suppression_minutes = load_validated_json(
-            self.path, self._parse_payload
+        self._first_message_storage.invalidate()
+        loaded, suppression_enabled, suppression_minutes = self._storage.load() or (
+            [], True, self.DEFAULT_RAID_SUPPRESSION_MINUTES,
         )
         self.triggers = loaded
         self.first_message_raid_suppression_enabled = suppression_enabled
         self.first_message_raid_suppression_minutes = suppression_minutes
-        self._load_first_message_state()
+        try:
+            self._load_first_message_state()
+        except (OSError, ValueError, TypeError):
+            self._storage.invalidate()
+            self.triggers = []
+            raise
         return list(loaded)
 
     def _parse_payload(
-        self, payload: object
+        self, payload: object, *, check_links: bool = True,
     ) -> tuple[list[TwitchEventAutomationTrigger], bool, int]:
         if not isinstance(payload, dict):
             raise ValueError("Twitch event triggers must contain a JSON object.")
@@ -468,6 +472,8 @@ class TwitchEventTriggerStore:
         for value in values:
             if not isinstance(value, dict):
                 raise ValueError("Every Twitch event trigger must be a JSON object.")
+            if value.get("event_type") not in TWITCH_AUTOMATION_EVENT_TYPES:
+                raise UnsupportedJsonSchemaError("Unsupported Twitch trigger event.")
             try:
                 if not isinstance(value.get("filters", {}), dict):
                     raise ValueError(
@@ -475,17 +481,17 @@ class TwitchEventTriggerStore:
                     )
                 trigger = TwitchEventAutomationTrigger.from_dict(value)
                 self._validate(trigger)
-                routine = self.routine_store.get(trigger.routine_id)
-                if routine is None or trigger.trigger_id not in routine.trigger_ids:
-                    raise ValueError("Twitch event trigger has no linked routine.")
             except (TypeError, ValueError) as error:
                 raise ValueError("Twitch event trigger data contains an invalid trigger.") from error
+            if check_links:
+                routine = self.routine_store.get(trigger.routine_id)
+                if routine is None or trigger.trigger_id not in routine.trigger_ids:
+                    raise JsonDependencyMismatch("Twitch event trigger has no linked routine.")
             loaded.append(trigger)
         return loaded, bool(suppression_enabled), int(suppression_minutes)
 
     def save(self) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {
                 "version": self.VERSION,
                 "first_message": {
@@ -499,58 +505,6 @@ class TwitchEventTriggerStore:
                 "triggers": [asdict(trigger) for trigger in self.triggers],
             },
         )
-
-    def reset_obsolete_schema(self) -> int:
-        """Discard a pre-Alpha trigger file and its routine references.
-
-        The obsolete trigger definitions are not loaded or migrated. Their stable
-        IDs are read only so the reset does not leave broken routine references.
-        """
-
-        payload = json.loads(self.path.read_text(encoding="utf-8"))
-        raw_triggers = (
-            payload.get("triggers", []) if isinstance(payload, dict) else []
-        )
-        discarded_ids = {
-            str(value.get("trigger_id", "")).strip()
-            for value in raw_triggers
-            if isinstance(value, dict) and str(value.get("trigger_id", "")).strip()
-        }
-        tracked_paths = {
-            path: path.read_bytes() if path.exists() else None
-            for target in (self.path, self.routine_store.path)
-            for path in (target, target.with_suffix(target.suffix + ".bak"))
-        }
-        previous_groups = deepcopy(self.routine_store.groups)
-        previous_routines = deepcopy(self.routine_store.routines)
-        try:
-            self.triggers = []
-            self.first_message_raid_suppression_enabled = True
-            self.first_message_raid_suppression_minutes = (
-                self.DEFAULT_RAID_SUPPRESSION_MINUTES
-            )
-            self.save()
-            removed = self.routine_store.remove_trigger_references(discarded_ids)
-            # Replace the obsolete recovery copy as well, so a later recovery
-            # cannot reintroduce a discarded development schema.
-            self.save()
-        except (OSError, ValueError):
-            self.routine_store.groups = previous_groups
-            self.routine_store.routines = previous_routines
-            for path, content in tracked_paths.items():
-                if content is None:
-                    path.unlink(missing_ok=True)
-                    continue
-                temporary = path.with_suffix(path.suffix + ".restore")
-                try:
-                    temporary.write_bytes(content)
-                    temporary.replace(path)
-                finally:
-                    temporary.unlink(missing_ok=True)
-            raise
-        self._first_message_seen = {}
-        self._clear_raid_suppression()
-        return removed
 
     def add(
         self,
@@ -589,6 +543,7 @@ class TwitchEventTriggerStore:
             raid_suppression_enabled,
             raid_suppression_minutes,
         )
+        self._storage.require_current()
         self.routine_store.link_trigger(routine_id, trigger.trigger_id)
         self.triggers.append(trigger)
         try:
@@ -681,6 +636,7 @@ class TwitchEventTriggerStore:
         trigger = self.get(trigger_id)
         if trigger is None:
             return False
+        self._storage.require_current()
         self.routine_store.unlink_trigger(trigger.routine_id, trigger.trigger_id)
         self.triggers.remove(trigger)
         previous_seen = self._first_message_seen.pop(trigger.trigger_id, None)
@@ -1169,43 +1125,22 @@ class TwitchEventTriggerStore:
         return ""
 
     def _load_first_message_state(self) -> None:
+        parsed = self._first_message_storage.load()
         self._first_message_seen = {}
         self._stream_key = ""
         self._offline_since = None
         self._clear_raid_suppression()
-        if not json_store_exists(self.first_message_state_path):
+        if parsed is None:
             return
-        try:
-            (
-                stream_id,
-                parsed_offline,
-                parsed_suppression,
-                loaded_seen,
-            ) = load_validated_json(
-                self.first_message_state_path,
-                self._parse_first_message_state,
-            )
-            self._stream_key = stream_id.strip()
-            self._offline_since = (
-                self._aware(parsed_offline) if parsed_offline is not None else None
-            )
-            self._first_message_seen = loaded_seen if self._stream_key else {}
-            if self._stream_key and parsed_suppression is not None:
-                remaining = (
-                    parsed_suppression - datetime.now(timezone.utc)
-                ).total_seconds()
-                if remaining > 0 and self.first_message_raid_suppression_enabled:
-                    self._raid_suppression_until = parsed_suppression
-                    self._raid_suppression_deadline = self._monotonic() + remaining
-        except (OSError, TypeError, ValueError) as error:
-            self._first_message_seen = {}
-            self._stream_key = ""
-            self._offline_since = None
-            self._clear_raid_suppression()
-            Logger.warning(
-                f"Could not load First Message trigger state; reset it: {error}",
-                source="TWITCH",
-            )
+        stream_id, parsed_offline, parsed_suppression, loaded_seen = parsed
+        self._stream_key = stream_id.strip()
+        self._offline_since = self._aware(parsed_offline) if parsed_offline is not None else None
+        self._first_message_seen = loaded_seen if self._stream_key else {}
+        if self._stream_key and parsed_suppression is not None:
+            remaining = (parsed_suppression - datetime.now(timezone.utc)).total_seconds()
+            if remaining > 0 and self.first_message_raid_suppression_enabled:
+                self._raid_suppression_until = parsed_suppression
+                self._raid_suppression_deadline = self._monotonic() + remaining
 
     def _parse_first_message_state(
         self, payload: object
@@ -1236,10 +1171,10 @@ class TwitchEventTriggerStore:
         }
         loaded_seen: dict[str, set[str]] = {}
         for trigger_id, identities in seen.items():
-            if trigger_id not in valid_trigger_ids:
-                continue
             if not isinstance(identities, list):
                 raise ValueError("First Message identities must be a list.")
+            if trigger_id not in valid_trigger_ids:
+                continue
             values = {str(identity).strip() for identity in identities if str(identity).strip()}
             if values:
                 loaded_seen[str(trigger_id)] = values
@@ -1256,8 +1191,8 @@ class TwitchEventTriggerStore:
         return stream_id, parsed_offline, parsed_suppression, loaded_seen
 
     def _save_first_message_state(self) -> None:
-        atomic_write_json(
-            self.first_message_state_path,
+        self._storage.require_current()
+        self._first_message_storage.save(
             {
                 "version": self.FIRST_MESSAGE_STATE_VERSION,
                 "stream_id": self._stream_key,

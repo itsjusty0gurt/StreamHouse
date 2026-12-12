@@ -5,12 +5,19 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
+from hashlib import sha256
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from threading import RLock
+from typing import Any, Callable, Generic, Iterable, TypeVar
 from uuid import uuid4
 
 from shared.streamhouse_runtime.logger import Logger
+from shared.streamhouse_runtime.store_presence import (
+    established_store, publish_store, retire_store, verify_store_inventory,
+)
 
 
 JsonValidator = Callable[[Any], None]
@@ -19,6 +26,100 @@ ParsedJson = TypeVar("ParsedJson")
 
 class UnsupportedJsonSchemaError(ValueError):
     """An intentionally unsupported persisted schema, not file corruption."""
+
+
+class JsonMigrationRequired(ValueError):
+    """A supported input requires a staged migration before runtime use."""
+
+
+class JsonDependencyMismatch(ValueError):
+    """The data is valid in isolation but not against its required stores."""
+
+
+class JsonLoadState(Enum):
+    ABSENT = "absent"
+    READY = "ready"
+    MIGRATION_REQUIRED = "migration_required"
+    INCOMPATIBLE = "incompatible"
+    CORRUPT = "corrupt"
+    UNAVAILABLE = "unavailable"
+    INCONSISTENT = "inconsistent"
+
+
+@dataclass(frozen=True)
+class JsonGeneration(Generic[ParsedJson]):
+    state: JsonLoadState
+    value: ParsedJson | None = None
+    fingerprint: str | None = None
+    error: BaseException | None = None
+
+
+@dataclass(frozen=True)
+class JsonStoreInspection(Generic[ParsedJson]):
+    primary: JsonGeneration[ParsedJson]
+    backup: JsonGeneration[ParsedJson]
+    expected: bool
+
+    @property
+    def state(self) -> JsonLoadState:
+        if self.primary.state is JsonLoadState.ABSENT:
+            if self.backup.state not in (JsonLoadState.ABSENT, JsonLoadState.READY):
+                return self.backup.state
+            if self.expected or self.backup.state is JsonLoadState.READY:
+                return JsonLoadState.INCONSISTENT
+        if self.primary.state is JsonLoadState.READY and self.backup.state is not JsonLoadState.ABSENT:
+            return self.backup.state
+        return self.primary.state
+
+
+def inspect_json_store(
+    path: Path, parser: Callable[[Any], ParsedJson], *, expected: bool,
+    backup_parser: Callable[[Any], ParsedJson] | None = None,
+) -> JsonStoreInspection[ParsedJson]:
+    """Classify both generations in place. Never recover, quarantine, or grant write access.
+
+    The caller supplies a pure parser and sets expected for known membership or
+    other recovery/transaction evidence. A backup is never the live value.
+    """
+    path = Path(path)
+    return JsonStoreInspection(
+        _inspect_json_generation(path, parser),
+        _inspect_json_generation(path.with_suffix(path.suffix + ".bak"), backup_parser or parser),
+        expected,
+    )
+
+
+def _inspect_json_generation(
+    path: Path, parser: Callable[[Any], ParsedJson],
+) -> JsonGeneration[ParsedJson]:
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        # A dangling link (or a file that appeared after the read) is not an
+        # invitation to initialize a new store.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return JsonGeneration(JsonLoadState.ABSENT)
+        except OSError:
+            pass
+        return JsonGeneration(JsonLoadState.UNAVAILABLE)
+    except OSError:
+        return JsonGeneration(JsonLoadState.UNAVAILABLE)
+
+    try:
+        value = parser(json.loads(raw.decode("utf-8")))
+    except JsonMigrationRequired as error:
+        return JsonGeneration(JsonLoadState.MIGRATION_REQUIRED, error=error)
+    except UnsupportedJsonSchemaError as error:
+        return JsonGeneration(JsonLoadState.INCOMPATIBLE, error=error)
+    except JsonDependencyMismatch as error:
+        return JsonGeneration(JsonLoadState.INCONSISTENT, error=error)
+    except OSError:
+        return JsonGeneration(JsonLoadState.UNAVAILABLE)
+    except (TypeError, ValueError, KeyError, RecursionError, OverflowError) as error:
+        return JsonGeneration(JsonLoadState.CORRUPT, error=error)
+    return JsonGeneration(JsonLoadState.READY, value, sha256(raw).hexdigest())
 
 
 class JsonStoreCorruptionError(ValueError):
@@ -34,6 +135,269 @@ class JsonStoreCorruptionError(ValueError):
         self.path = path
         self.quarantine_path = quarantine_path
         self.reason = reason
+
+
+class JsonWriteBlocked(OSError):
+    """The owner has no current, validated generation to write from."""
+
+
+def _entries(path: Path) -> list[Path]:
+    try:
+        return list(path.iterdir())
+    except FileNotFoundError:
+        return []
+
+
+def _has_recovery_evidence(path: Path) -> bool:
+    names = (path.name, f"{path.name}.bak")
+    return any(
+        any(entry.name in {f"{name}.tmp", f"{name}.restore", f"{name}.rollback", f"{name}.deleting"}
+            or (entry.name.startswith(f".{name}.") and entry.suffix == ".tmp")
+            for name in names)
+        for entry in _entries(path.parent)
+    ) or any(
+        (entry.name.startswith(f"{path.stem}-") and entry.suffix == path.suffix)
+        or (entry.name.startswith(f"{path.name}-") and entry.suffix == ".bak")
+        for entry in _entries(path.parent / "corrupt")
+    )
+
+
+def _generation(path: Path) -> str | None:
+    try:
+        return sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return None
+        raise JsonWriteBlocked(f"Cannot verify {path.name} in place.") from None
+
+
+_GUARDED_PUBLICATION = RLock()
+
+
+class GuardedBytesStore(Generic[ParsedJson]):
+    """One validated generation, without copying private data to a backup."""
+
+    def __init__(self, path: Path, parse: Callable[[bytes], ParsedJson]) -> None:
+        self.path = path
+        self._parse = parse
+        self._permitted = False
+        self._unopened = True
+        self._fingerprint: str | None = None
+        self._expected = False
+
+    def invalidate(self) -> None:
+        self._permitted = self._unopened = False
+
+    def load(self) -> ParsedJson | None:
+        with _GUARDED_PUBLICATION:
+            self.invalidate()
+            try:
+                raw = self.path.read_bytes()
+            except FileNotFoundError:
+                if (self._expected or established_store(self.path)
+                    or _generation(self.path) is not None or self._has_evidence()):
+                    raise JsonWriteBlocked(f"Previously established {self.path.name} is missing.")
+                self._permitted = True
+                return None
+            except OSError:
+                self._expected = True
+                raise
+            self._expected = True
+            value = self._parse(raw)
+            self._fingerprint = sha256(raw).hexdigest()
+            self._permitted = True
+            return value
+
+    def require_current(self) -> None:
+        if self._unopened:
+            self._unopened = False
+            self._permitted = (
+                _generation(self.path) is None
+                and not established_store(self.path)
+                and not self._has_evidence()
+            )
+        if not self._permitted or _generation(self.path) != self._fingerprint:
+            self.invalidate()
+            raise JsonWriteBlocked(f"Reload {self.path.name} before writing it.")
+
+    def _has_evidence(self) -> bool:
+        return _generation(self.path.with_suffix(self.path.suffix + ".bak")) is not None or _has_recovery_evidence(self.path)
+
+    def save(self, data: bytes) -> None:
+        with _GUARDED_PUBLICATION:
+            self.require_current()
+            self._parse(data)
+            try:
+                with publish_store(self.path):
+                    atomic_write_bytes(self.path, data, before_replace=self.require_current)
+            except OSError:
+                self.invalidate()
+                raise
+            self._fingerprint = sha256(data).hexdigest()
+            self._expected = True
+
+    def clear(self) -> None:
+        with _GUARDED_PUBLICATION:
+            self.require_current()
+            if self._fingerprint is not None:
+                try:
+                    verify_store_inventory(self.path)
+                    self.path.unlink()
+                    retire_store(self.path)
+                except OSError:
+                    self.invalidate()
+                    raise
+                self._fingerprint = None
+                self._expected = False
+
+
+class GuardedJsonStore(Generic[ParsedJson]):
+    """Owner-local permission bound to both on-disk copies; reload to renew it.
+
+    Hub callers hold the profile's exclusive writer lock. This is not a
+    multi-file transaction or protection from a non-cooperating concurrent writer.
+    """
+
+    def __init__(self, path: Path, parser: Callable[[Any], ParsedJson], *, backup_parser=None) -> None:
+        self.path = path
+        self.backup = path.with_suffix(path.suffix + ".bak")
+        self._parse = parser
+        self._backup_parser = backup_parser
+        self._permit: tuple[str | None, str | None] | None = None
+        self._unopened = True
+        self._expected = False
+
+    def invalidate(self) -> None:
+        self._permit = None
+        self._unopened = False
+
+    def load(self, *, expected: bool = False) -> ParsedJson | None:
+        self.invalidate()
+        self._expected = self._expected or expected or established_store(self.path)
+        result = inspect_json_store(self.path, self._parse, expected=self._expected,
+                                    backup_parser=self._backup_parser)
+        state = result.state
+        if state is JsonLoadState.ABSENT and _has_recovery_evidence(self.path):
+            state = JsonLoadState.INCONSISTENT
+        self._expected = state is not JsonLoadState.ABSENT
+        failed_path, failure = (
+            (self.path, result.primary) if result.primary.state is state
+            else (self.backup, result.backup)
+        )
+        if state is JsonLoadState.CORRUPT:
+            raise JsonStoreCorruptionError(failed_path, None, failure.error or ValueError("invalid generation"))
+        if state not in (JsonLoadState.ABSENT, JsonLoadState.READY):
+            if failure.error is not None:
+                raise failure.error
+            raise JsonWriteBlocked(f"Cannot open {self.path.name}: {state.value}.")
+        self._permit = (result.primary.fingerprint, result.backup.fingerprint)
+        return result.primary.value
+
+    def require_current(self, *, check_evidence: bool = True) -> None:
+        try:
+            current = (_generation(self.path), _generation(self.backup))
+            if self._unopened:
+                self._unopened = False
+                if current != (None, None) or _has_recovery_evidence(self.path) or established_store(self.path):
+                    self._expected = True
+                elif not self._expected:
+                    self._permit = current
+            if self._permit is None or current != self._permit:
+                raise JsonWriteBlocked(f"Reload {self.path.name} before writing it.")
+            if check_evidence and current == (None, None) and _has_recovery_evidence(self.path):
+                raise JsonWriteBlocked(f"Recovery evidence exists for {self.path.name}.")
+        except OSError:
+            self.invalidate()
+            raise
+
+    def save(self, payload: Any) -> None:
+        # Multiple owners in one process must not both pass the final check
+        # against the same generation. The Hub profile lock is the OS boundary.
+        with _GUARDED_PUBLICATION:
+            self._save(payload)
+
+    def _encode(self, payload: Any, parser: Callable[[Any], Any] | None = None) -> bytes:
+        raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+        try:
+            (parser or self._parse)(json.loads(raw))
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            raise JsonWriteBlocked(f"Refusing an invalid save for {self.path.name}.") from error
+        return raw
+
+    def _save(self, payload: Any) -> None:
+        try:
+            self.require_current()
+            self._publish(self._encode(payload))
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            self.invalidate()
+            raise
+
+    def _publish(self, raw: bytes) -> None:
+        try:
+            self.require_current()
+            primary, backup = self._permit  # type: ignore[misc]
+            if primary is not None and backup is None:
+                old = self.path.read_bytes()
+                if sha256(old).hexdigest() != primary:
+                    raise JsonWriteBlocked(f"{self.path.name} changed before backup.")
+                atomic_write_bytes(self.backup, old, before_replace=self.require_current)
+                backup = primary
+                self._permit = (primary, backup)
+            with publish_store(self.path):
+                atomic_write_bytes(self.path, raw, before_replace=lambda: self.require_current(check_evidence=False))
+            self._permit = (sha256(raw).hexdigest(), backup)
+            self._expected = True
+        except (OSError, ValueError, TypeError, KeyError):
+            self.invalidate()
+            raise
+
+
+def save_guarded_json_batch(
+    writes: Iterable[tuple[GuardedJsonStore, Any, Callable[[Any], Any] | None]],
+) -> None:
+    """Validate every write before publishing; compensate in-process I/O failures.
+
+    A seeded backup is retained on failure. A shutdown between replacements
+    still requires the profile-level transaction protocol, not automatic repair.
+    """
+    with _GUARDED_PUBLICATION:
+        prepared = []
+        committed = []
+        try:
+            for store, payload, parser in writes:
+                store.require_current()
+                previous = store.path.read_bytes() if store._permit[0] is not None else None
+                if previous is not None and sha256(previous).hexdigest() != store._permit[0]:
+                    store.invalidate()
+                    raise JsonWriteBlocked(f"{store.path.name} changed before staging.")
+                prepared.append((store, store._encode(payload, parser), previous, store._permit))
+            for store, raw, previous, _ in prepared:
+                store._publish(raw)
+                committed.append((store, previous))
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            try:
+                for store, previous in reversed(committed):
+                    store.require_current()
+                    if previous is None:
+                        store.path.unlink()
+                        retire_store(store.path)
+                    else:
+                        atomic_write_bytes(
+                            store.path, previous,
+                            before_replace=lambda: store.require_current(check_evidence=False),
+                        )
+            finally:
+                for store, _, _, permit in prepared:
+                    store.invalidate()
+                    current = (_generation(store.path), _generation(store.backup))
+                    # Keep authority only if rollback is verified byte-for-byte.
+                    # A newly seeded copy of the restored primary is safe too.
+                    if current == permit or current == (permit[0], permit[0]):
+                        store._permit = current
+                        store._expected = current[0] is not None
+            raise
 
 
 def _read_and_validate(path: Path, validator: JsonValidator | None) -> Any:
@@ -184,7 +548,9 @@ def _durable_copy(source: Path, destination: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def atomic_write_bytes(path: Path, payload: bytes) -> None:
+def atomic_write_bytes(
+    path: Path, payload: bytes, *, before_replace: Callable[[], None] | None = None,
+) -> None:
     """Durably write bytes to a same-directory temp file, then replace."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,6 +567,8 @@ def atomic_write_bytes(path: Path, payload: bytes) -> None:
             destination.write(payload)
             destination.flush()
             os.fsync(destination.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, path)
         temporary = None
     finally:

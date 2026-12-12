@@ -120,7 +120,7 @@ class CoreTriggerStoreTests(unittest.TestCase):
         self.assertEqual(saved.conditions, trigger.conditions)
         self.assertEqual(saved.firing_mode, "becomes_true")
 
-    def test_schema_two_migrates_to_three_without_changing_links(self) -> None:
+    def test_schema_two_requires_staged_migration_without_changing_links(self) -> None:
         routine = self.routines.add("Lifecycle")
         trigger = self.store.add(routine.routine_id, "application.started")
         payload = json.loads(self.store.path.read_text(encoding="utf-8"))
@@ -133,12 +133,13 @@ class CoreTriggerStoreTests(unittest.TestCase):
         loaded_routines = RoutineStore(self.routines.path)
         loaded_routines.load()
         loaded_store = CoreTriggerStore(self.store.path, loaded_routines)
-        saved = loaded_store.load()[0]
-        migrated = json.loads(self.store.path.read_text(encoding="utf-8"))
-
-        self.assertEqual(migrated["version"], 3)
-        self.assertEqual(saved.trigger_id, trigger.trigger_id)
-        self.assertEqual(saved.routine_id, routine.routine_id)
+        before = (self.store.path.read_bytes(), self.routines.path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "staged migration"):
+            loaded_store.load()
+        with self.assertRaises(OSError):
+            loaded_store.save()
+        self.assertEqual((self.store.path.read_bytes(), self.routines.path.read_bytes()), before)
+        self.assertIn(trigger.trigger_id, loaded_routines.get(routine.routine_id).trigger_ids)
 
     def test_timer_units_normalize_exactly_to_milliseconds(self) -> None:
         routine = self.routines.add("Exact durations")

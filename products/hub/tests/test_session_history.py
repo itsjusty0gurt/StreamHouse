@@ -67,7 +67,7 @@ class StreamSessionHistoryTests(unittest.TestCase):
             path = Path(directory) / "sessions.json"
             path.write_text(json.dumps({"sessions": []}), encoding="utf-8")
 
-            with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+            with self.assertRaisesRegex(ValueError, "unsupported schema version"):
                 StreamSessionStore(path).load()
 
     def test_ignores_activity_while_offline(self) -> None:

@@ -233,14 +233,22 @@ resolution must not initiate network work.
 
 Durable stores are domain-owned JSON or protected secret files under the Hub
 data root. Stable IDs connect routines, triggers, queues, counters, Variables,
-groups, and referenced tasks across stores. Writes use atomic JSON helpers and
-current-schema validation. Released old schemas enter isolated migrations;
+groups, and referenced tasks across stores. Guarded Hub JSON writes require a
+validated primary/backup generation, or proven absence for new data, and do
+not repair or promote rejected inputs. Manual, safety, and automatic archives
+recheck the validated profile generation before publication; only verified
+automatic archives count toward automatic retention. Released old schemas enter isolated migrations;
 feature stores do not permanently dual-read old/current formats.
 
-Hub normally uses its existing native Qt preference store. An explicit
-`STREAMHOUSE_DATA_DIR` instead places Hub's Qt preferences in that profile's
-`hub-ui.ini`, without reading or copying native preferences. This is a
-per-launch override, not a migration.
+Under the protected startup boundary, Hub places Qt preferences in the bound
+profile's `hub-ui.ini` without reading or copying native preferences. This is
+profile isolation, not a migration. Qt reads and writes staged INI copies;
+known preference shapes are validated and a failed layout restore blocks
+autosaving the file. Protected DPAPI stores validate and bind to the ciphertext
+generation before replacement or explicit deletion; they do not create
+credential backup copies. The profile manifest records which optional and
+required stores have been established. Missing recorded stores block writable
+startup rather than being treated as new.
 
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 from ctypes import wintypes
 from dataclasses import asdict
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from shared.streamhouse_runtime.paths import user_data_root
-from shared.streamhouse_runtime.json_store import atomic_write_bytes
+from shared.streamhouse_runtime.json_store import GuardedBytesStore
 
 if TYPE_CHECKING:
     from products.hub.twitch.auth import TwitchToken
@@ -26,6 +27,7 @@ class TwitchTokenStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "twitch-token.dat"
+        self._storage = GuardedBytesStore(self.path, self._decode)
 
     @classmethod
     def bot_account(cls) -> TwitchTokenStore:
@@ -81,17 +83,31 @@ class TwitchTokenStore:
             del source_buffer
 
     def load(self) -> TwitchToken | None:
-        if not self.path.exists():
-            return None
+        return self._storage.load()
+
+    def _decode(self, raw: bytes) -> TwitchToken:
         from products.hub.twitch.auth import TwitchToken
 
-        values = json.loads(self._unprotect(self.path.read_bytes()).decode("utf-8"))
+        values = json.loads(self._unprotect(raw).decode("utf-8"))
+        if (
+            not isinstance(values, dict)
+            or set(values) - {"access_token", "refresh_token", "expires_at", "scopes", "user_id", "login"}
+            or any(not isinstance(values.get(key), str) or not values[key]
+                   for key in ("access_token", "refresh_token"))
+            or type(values.get("expires_at")) not in (int, float)
+            or not math.isfinite(values["expires_at"])
+            or not isinstance(values.get("scopes", []), list)
+            or not all(isinstance(scope, str) for scope in values.get("scopes", []))
+            or any(not isinstance(values.get(key, ""), str) for key in ("user_id", "login"))
+        ):
+            raise ValueError("Invalid saved Twitch credential record.")
         return TwitchToken.from_dict(values)
 
     def save(self, token: TwitchToken) -> None:
+        self._storage.require_current()
         payload = json.dumps(asdict(token), separators=(",", ":")).encode("utf-8")
         protected = self._protect(payload)
-        atomic_write_bytes(self.path, protected)
+        self._storage.save(protected)
 
     def clear(self) -> None:
-        self.path.unlink(missing_ok=True)
+        self._storage.clear()

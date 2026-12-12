@@ -17,9 +17,8 @@ from products.hub.automation.models import (
 )
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    JsonWriteBlocked,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -91,14 +90,28 @@ class AutomationQueueStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "automation" / "queues.json"
         self.queues: list[AutomationQueueDefinition] = [self._default_queue()]
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
 
-    def load(self) -> list[AutomationQueueDefinition]:
-        if not json_store_exists(self.path):
-            self.reset()
+    def load(
+        self, *, required_queue_ids: Iterable[str] = (), initialize: bool = True,
+    ) -> list[AutomationQueueDefinition]:
+        required = set(required_queue_ids) - {"", DEFAULT_AUTOMATION_QUEUE_ID}
+        queues = self._storage.load(expected=bool(required))
+        if queues is None:
+            if initialize:
+                self.reset()
             return list(self.queues)
-        queues = load_validated_json(self.path, self._parse_payload)
+        self._require_assignments(required, queues)
         self.queues = queues
         return list(self.queues)
+
+    def require_assignments(self, queue_ids: Iterable[str]) -> None:
+        self._require_assignments(set(queue_ids) - {""}, self.queues)
+
+    def _require_assignments(self, required: set[str], queues: Iterable[AutomationQueueDefinition]) -> None:
+        if required - {queue.queue_id for queue in queues}:
+            self._storage.invalidate()
+            raise JsonWriteBlocked("Automation queues are missing a queue assigned to a routine.")
 
     def _parse_payload(self, payload: object) -> list[AutomationQueueDefinition]:
         if not isinstance(payload, dict):
@@ -121,8 +134,9 @@ class AutomationQueueStore:
         return queues
 
     def reset(self) -> AutomationQueueDefinition:
-        self.queues = [self._default_queue()]
-        self.save()
+        defaults = [self._default_queue()]
+        self._write(defaults)
+        self.queues = defaults
         return self.queues[0]
 
     @staticmethod
@@ -204,8 +218,7 @@ class AutomationQueueStore:
         return True
 
     def _write(self, queues: Iterable[AutomationQueueDefinition]) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {"version": self.VERSION, "queues": [asdict(queue) for queue in queues]},
         )
 

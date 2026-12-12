@@ -288,7 +288,14 @@ class TwitchAuthService:
             self._cancel.set()
             self.token = self._pending_token = None
             self._last_unauthorized_recovery = 0.0
-            self.store.clear()
+            try:
+                self.store.clear()
+            except _AUTH_FAILURES:
+                self._set_state(
+                    TwitchAuthState.ERROR,
+                    "Disconnected, but saved Twitch credentials could not be cleared safely.",
+                )
+                return
             self._set_state(TwitchAuthState.SIGNED_OUT, "Not signed in")
 
     def _run_async(self, function: Any, *args: Any) -> bool:

@@ -1851,6 +1851,48 @@ implement automatic migration or the full per-store write contract. The
 descriptions below of shared path fallback and existing per-store recovery
 remain relevant to callers outside that boundary and to later hardening.
 
+Pass 2's guarded JSON boundary serves Hub settings and module enablement;
+Automation routines (including nested tasks), Variables, queues, Quick Actions,
+and provider trigger definitions (including Timer definitions and Twitch First
+Message state); Counter definitions and per-ID values; Twitch commands,
+External Commands, Channel Information, and viewer/session history; and
+Soundboard, relay configuration, and OBS configuration. Pure inspection
+never mutates either generation. A successful load
+or genuinely new path authorizes the owner to write from the inspected
+primary/backup byte pair. The writer checks both copies again immediately
+before publication; failed loads, stale bytes, and failed commits invalidate
+the permit. Existing validated backups stay pinned in this slice. A backup's
+trigger structure is checked independently of the current routine graph; it
+is never promoted or treated as current. Marked profiles validate these
+owners before writable startup, any restorable archive, or explicit restore.
+Routine assignments to a missing custom queue block startup instead of
+being normalized as if the queue store were authoritative empty data. Missing
+values for an established Counter block writes rather than initializing totals.
+Paired Channel Information/command changes stage against the owners' permits
+and compensate ordinary publication failures. Manual, safety, and automatic
+archives validate marked sources and the staged ZIP, then compare the source
+generation before publishing. A blocked attempt leaves existing archives in
+place. Automatic retention still rotates only verified automatic archives.
+The same publication boundary applies to Hub's four DPAPI files and bound
+`hub-ui.ini`, without a `.bak` for either private format. Each DPAPI owner
+validates the decrypted record before granting a ciphertext-generation permit.
+Qt reads/writes staged INI copies, checks known keys and serialized layout
+headers, and refuses autosave after Qt rejects a layout. Unknown preference
+keys are retained. Window, Live workspace, Raid and Music Player preferences
+share the bound settings owner; Streamhouse AI and unbound native settings
+are unchanged. During the live UI, one worker serializes INI updates; it
+drains the final preference generation after the event loop while the
+profile lock is still held.
+
+The profile manifest's `established-stores-v1` capability records normalized
+store paths, not data or credential hashes. It adopts only present, validated
+files from earlier marked profiles and records new members before publication.
+Explicit secret and Counter deletion retire their entries. Interrupted
+publication can leave a listed member absent and block startup; it never
+silently creates replacement data. No inventory can recover disappearance
+that predates its adoption. Crash-atomic cross-store migration, restore and
+transfer are Pass 3.
+
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 
 1. `STREAMHOUSE_DATA_DIR` when set (tests/smoke isolation);
@@ -2090,6 +2132,13 @@ version/build, timestamp, backup classification, product-level components,
 current authoritative component schemas, dependencies, and SHA-256 integrity
 checks. Support Bundles never contain backups, and backups never contain logs,
 crash reports, Support Bundles, diagnostic state, or Streamhouse AI data.
+
+Backup creation stops if any established store in the marked profile is
+missing, unreadable, or invalid. Manual preview reports the affected source
+before asking for confirmation. If the profile changes while the archive is
+being prepared, retry after the activity settles; existing files and archives
+are left in place. A recovery copy is never silently substituted for a missing
+live store.
 
 The eligible components are Routines & Dependencies, Commands, Counter
 Definitions, Counter Values, durable `custom.*` Variables, Channel Information,

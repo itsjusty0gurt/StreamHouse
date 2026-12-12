@@ -4,15 +4,13 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
-from typing import Any, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import urlparse
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_bytes,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    save_guarded_json_batch,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -118,55 +116,21 @@ class ChannelInformationStore:
         self.path = path or user_data_root() / "twitch" / "channel-information.json"
         self.information = ChannelInformation()
         self._lock = RLock()
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
 
     def load(self) -> ChannelInformation:
         with self._lock:
-            if not json_store_exists(self.path):
-                self.information = ChannelInformation()
-                return self.snapshot()
-            self.information = load_validated_json(self.path, self._parse_payload)
+            self.information = self._storage.load() or ChannelInformation()
             return self.snapshot()
 
     def load_for_startup(self) -> ChannelInformation:
-        """Load schema v3 or durably reset discarded pre-Alpha content."""
-        if not json_store_exists(self.path):
-            return self.save(ChannelInformation())
-        try:
-            information = self.load()
-        except UnsupportedJsonSchemaError:
-            backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-            if backup_path.exists():
-                try:
-                    load_validated_json(backup_path, self._parse_payload)
-                except (OSError, TypeError, ValueError):
-                    pass
-                else:
-                    atomic_write_bytes(self.path, backup_path.read_bytes())
-                    return self.load()
-            self.information = ChannelInformation()
-            self.save()
-            self.save()
-            return self.snapshot()
-        self._repair_recovery_copy()
-        return information
-
-    def _repair_recovery_copy(self) -> None:
-        backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-        if not backup_path.exists():
-            return
-        try:
-            load_validated_json(backup_path, self._parse_payload)
-        except (OSError, TypeError, ValueError):
-            atomic_write_bytes(backup_path, self.path.read_bytes())
+        return self.load()
 
     def _parse_payload(self, payload: object) -> ChannelInformation:
         if not isinstance(payload, dict):
             raise ValueError("Channel Information must contain a JSON object.")
-        try:
-            version = int(payload.get("version", 0))
-        except (TypeError, ValueError) as error:
-            raise ValueError("Channel Information has an invalid schema version.") from error
-        if version != self.VERSION:
+        version = payload.get("version")
+        if type(version) is not int or version != self.VERSION:
             raise UnsupportedJsonSchemaError(
                 f"Unsupported Channel Information version {version}; "
                 f"expected {self.VERSION}."
@@ -177,7 +141,7 @@ class ChannelInformationStore:
         self,
         information: ChannelInformation | None = None,
         *,
-        related_files: Mapping[Path, dict] | None = None,
+        related_writes: Iterable[tuple[GuardedJsonStore, Any, Callable | None]] = (),
     ) -> ChannelInformation:
         """Commit configuration and prepared managed-command files together.
 
@@ -188,30 +152,10 @@ class ChannelInformationStore:
             candidate = ChannelInformation.from_dict(
                 asdict(information if information is not None else self.information)
             )
-            writes = dict(related_files or {})
-            writes[self.path] = {"version": self.VERSION, **asdict(candidate)}
-            previous = {
-                path: path.read_bytes() if path.exists() else None
-                for target in writes
-                for path in (target, target.with_suffix(target.suffix + ".bak"))
-            }
-            attempted: list[Path] = []
-            try:
-                for path, payload in writes.items():
-                    attempted.append(path)
-                    atomic_write_json(path, payload)
-            except OSError:
-                for target in reversed(attempted):
-                    for path in (target, target.with_suffix(target.suffix + ".bak")):
-                        content = previous[path]
-                        if content is None:
-                            path.unlink(missing_ok=True)
-                        elif not path.exists() or path.read_bytes() != content:
-                            temporary = path.with_suffix(path.suffix + ".restore")
-                            temporary.write_bytes(content)
-                            temporary.replace(path)
-                    target.with_suffix(target.suffix + ".tmp").unlink(missing_ok=True)
-                raise
+            save_guarded_json_batch((
+                *related_writes,
+                (self._storage, {"version": self.VERSION, **asdict(candidate)}, None),
+            ))
             self.information = candidate
             return self.snapshot()
 

@@ -214,17 +214,10 @@ class AutomationQueueTests(unittest.TestCase):
 
         with self.assertRaisesRegex(JsonStoreCorruptionError, "stable IDs"):
             self.queue_store.load()
+        self.assertTrue(self.queue_store.path.exists())
+        self.assertFalse((self.queue_store.path.parent / "corrupt").exists())
 
-        self.assertEqual(
-            len(
-                list(
-                    (self.queue_store.path.parent / "corrupt").glob("queues-*.json")
-                )
-            ),
-            1,
-        )
-
-    def test_invalid_current_queue_file_recovers_validated_backup(self) -> None:
+    def test_invalid_current_queue_file_preserves_both_generations(self) -> None:
         self.queue_store.load()
         self.queue_store.add("Alerts")
         self.queue_store.path.write_text(
@@ -232,21 +225,16 @@ class AutomationQueueTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        recovered = AutomationQueueStore(self.queue_store.path)
-        recovered.load()
-
-        self.assertEqual(
-            [queue.name for queue in recovered.queues],
-            [DEFAULT_AUTOMATION_QUEUE_NAME],
-        )
-        self.assertEqual(
-            len(
-                list(
-                    (self.queue_store.path.parent / "corrupt").glob("queues-*.json")
-                )
-            ),
-            1,
-        )
+        path = self.queue_store.path
+        backup = path.with_suffix(".json.bak")
+        before = (path.read_bytes(), backup.read_bytes())
+        rejected = AutomationQueueStore(path)
+        with self.assertRaises(JsonStoreCorruptionError):
+            rejected.load()
+        with self.assertRaises(OSError):
+            rejected.reset()
+        self.assertEqual((path.read_bytes(), backup.read_bytes()), before)
+        self.assertFalse((path.parent / "corrupt").exists())
 
     def test_default_queue_cannot_be_deleted_or_renamed(self) -> None:
         self.assertFalse(self.queue_store.delete(DEFAULT_AUTOMATION_QUEUE_ID))
@@ -265,7 +253,7 @@ class AutomationQueueTests(unittest.TestCase):
         original = self.queue_store.path.read_bytes()
 
         with patch(
-            "products.hub.automation.queues.atomic_write_json",
+            "shared.streamhouse_runtime.json_store.atomic_write_bytes",
             side_effect=OSError("disk full"),
         ):
             with self.assertRaises(OSError):
@@ -329,7 +317,7 @@ class AutomationQueueTests(unittest.TestCase):
             DEFAULT_AUTOMATION_QUEUE_ID,
         )
 
-    def test_blank_pre_alpha_queue_assignment_is_rewritten_to_default(self) -> None:
+    def test_blank_pre_alpha_queue_assignment_is_normalized_without_writing_on_load(self) -> None:
         self.routine_store.path.write_text(
             json.dumps(
                 {
@@ -355,6 +343,9 @@ class AutomationQueueTests(unittest.TestCase):
             self.routine_store.get("old-routine").queue_id,
             DEFAULT_AUTOMATION_QUEUE_ID,
         )
+        saved = json.loads(self.routine_store.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["routines"][0]["queue_id"], "")
+        self.routine_store.save()
         saved = json.loads(self.routine_store.path.read_text(encoding="utf-8"))
         self.assertEqual(
             saved["routines"][0]["queue_id"],

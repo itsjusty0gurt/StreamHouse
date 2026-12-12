@@ -93,29 +93,25 @@ class CounterStoreTests(unittest.TestCase):
         payload = json.loads((self.root / "index.json").read_text(encoding="utf-8"))
         self.assertEqual([item["counter_id"] for item in payload["counters"]], ["alpha", "zebra"])
 
-    def test_versions_invalid_payload_and_backup_recovery(self) -> None:
+    def test_rejected_counter_index_preserves_all_files(self) -> None:
         self.root.mkdir(parents=True)
-        (self.root / "index.json").write_text('{"version": 1, "counters": []}', encoding="utf-8")
-        (self.root / "index.json.bak").write_text('{"version": 1, "counters": []}', encoding="utf-8")
-        (self.root / "old_counter.json").write_text('{"version": 1}', encoding="utf-8")
-        self.assertEqual(self.service.list_counters(), ())
-        quarantine = self.root.with_name("counters.pre-alpha-v1")
-        self.assertFalse(self.root.exists())
-        self.assertTrue((quarantine / "index.json").exists())
-        self.assertTrue((quarantine / "old_counter.json").exists())
-        self.service.create_counter(definition())
-        self.assertIsNotNone(self.service.get_counter("farts"))
-        self.service.delete_counter("farts")
-        (self.root / "index.json.bak").unlink(missing_ok=True)
-        (self.root / "index.json").write_text('{"version": 99, "counters": []}', encoding="utf-8")
-        with self.assertRaises(ValueError): self.service.list_counters()
-        (self.root / "index.json").write_text('{"version": 2, "counters": "bad"}', encoding="utf-8")
-        with self.assertRaises(ValueError): self.service.list_counters()
-        self.store.save_definitions([definition()])
-        self.store.mutate_data("farts", lambda payload: payload.update(channel_total=3))
-        self.store.mutate_data("farts", lambda payload: payload.update(channel_total=7))
-        (self.root / "farts.json").write_text("{broken", encoding="utf-8")
-        self.assertEqual(self.service.get_values("farts").channel_total, 3)
+        files = {
+            "index.json": b'{"version": 1, "counters": []}',
+            "index.json.bak": b'{"version": 1, "counters": []}',
+            "old_counter.json": b'{"version": 1}',
+        }
+        for name, content in files.items():
+            (self.root / name).write_bytes(content)
+        for bad in (files["index.json"], b'{"version": 99}', b'{"version": 2, "counters": "bad"}'):
+            with self.subTest(index=bad):
+                files["index.json"] = bad
+                (self.root / "index.json").write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    self.service.list_counters()
+                with self.assertRaises(OSError):
+                    self.store.save_definitions([definition()])
+                self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, files)
+        self.assertFalse(self.root.with_name("counters.pre-alpha-v1").exists())
 
     def test_invalid_named_counter_payload_is_rejected(self) -> None:
         self.store.save_definitions([definition()])
@@ -126,16 +122,25 @@ class CounterStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.get_values("farts")
 
-    def test_structurally_invalid_payload_recovers_from_backup(self) -> None:
+    def test_structurally_invalid_payload_cannot_overwrite_backup(self) -> None:
         self.service.create_counter(definition())
         self.service.update_values("farts", 2, ("channel_total",))
         self.service.update_values("farts", 3, ("channel_total",))
-        (self.root / "farts.json").write_text('{"version":2,"counter_id":"farts","viewers":[]}', encoding="utf-8")
-        self.assertEqual(self.service.get_values("farts").channel_total, 2)
+        path = self.root / "farts.json"
+        backup = self.root / "farts.json.bak"
+        recovery = backup.read_bytes()
+        bad = b'{"version":2,"counter_id":"farts","viewers":[]}'
+        path.write_bytes(bad)
+        with self.assertRaises(ValueError):
+            self.service.get_values("farts")
+        with self.assertRaises(ValueError):
+            self.service.update_values("farts", 1, ("channel_total",))
+        self.assertEqual(path.read_bytes(), bad)
+        self.assertEqual(backup.read_bytes(), recovery)
 
     def test_delete_rolls_back_definition_and_files_when_index_save_fails(self) -> None:
         self.service.create_counter(definition())
-        with patch("products.hub.counters.store.atomic_write_json", side_effect=OSError("disk full")):
+        with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.service.delete_counter("farts")
         self.assertIsNotNone(self.service.get_counter("farts"))
@@ -250,7 +255,7 @@ class CounterValueTests(unittest.TestCase):
 
     def test_failed_write_preserves_last_good_file(self) -> None:
         self.service.update_values("farts", 2, ("channel_total",))
-        with patch("products.hub.counters.store.atomic_write_json", side_effect=OSError("disk full")):
+        with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes", side_effect=OSError("disk full")):
             result = self.service.update_values("farts", 1, ("channel_total",))
         self.assertEqual(result.status, "persistence_failed")
         self.assertEqual(self.service.get_values("farts").channel_total, 2)
@@ -476,6 +481,9 @@ class CounterTaskTests(unittest.TestCase):
         task = routines.routines[0].tasks[0]
         self.assertEqual(task.config["scopes"], ["viewer_total"])
         self.assertNotIn("scope", task.config)
+        persisted = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("scope", persisted["routines"][0]["tasks"][0]["config"])
+        routines.save()
         persisted = json.loads(path.read_text(encoding="utf-8"))
         persisted_config = persisted["routines"][0]["tasks"][0]["config"]
         self.assertEqual(persisted_config["scopes"], ["viewer_total"])

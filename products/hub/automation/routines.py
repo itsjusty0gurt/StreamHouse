@@ -14,10 +14,8 @@ from products.hub.automation.models import (
 )
 from products.hub.automation.task_config import normalize_task_config
 from shared.streamhouse_runtime.json_store import (
+    GuardedJsonStore,
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -36,19 +34,12 @@ class RoutineStore:
         self.path = path or user_data_root() / "automation" / "routines.json"
         self.groups: list[RoutineGroup] = []
         self.routines: list[RoutineDefinition] = []
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
 
     def load(self) -> list[RoutineDefinition]:
-        if not json_store_exists(self.path):
-            self.groups = []
-            self.routines = []
-            return []
-        groups, routines, normalized_data = load_validated_json(
-            self.path, self._parse_payload
-        )
+        groups, routines, _ = self._storage.load() or ([], [], False)
         self.groups = groups
         self.routines = routines
-        if normalized_data:
-            self._write(groups, routines)
         return list(self.routines)
 
     def _parse_payload(
@@ -56,10 +47,10 @@ class RoutineStore:
     ) -> tuple[list[RoutineGroup], list[RoutineDefinition], bool]:
         if not isinstance(payload, dict):
             raise ValueError("Routines must contain a JSON object.")
-        version = int(payload.get("version", 0))
-        if version != self.VERSION:
+        version = payload.get("version")
+        if type(version) is not int or version != self.VERSION:
             raise UnsupportedJsonSchemaError(
-                "Routine data uses a discarded pre-alpha schema and must be reset."
+                "Unsupported routine schema; the stored generations were preserved."
             )
         raw_groups = payload.get("groups", [])
         values = payload.get("routines", [])
@@ -162,8 +153,7 @@ class RoutineStore:
         groups: Iterable[RoutineGroup],
         routines: Iterable[RoutineDefinition],
     ) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {
                 "version": self.VERSION,
                 "groups": [asdict(group) for group in groups],

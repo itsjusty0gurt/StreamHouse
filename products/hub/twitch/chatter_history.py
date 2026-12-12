@@ -9,9 +9,7 @@ from uuid import uuid4
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
     atomic_write_bytes,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -116,16 +114,15 @@ class ChatterHistoryStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "memory" / "twitch_chatters.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.records: dict[str, ChatterRecord] = {}
         self.dirty = False
         self.legacy_manual_groups: dict[str, str] = {}
         self.loaded_schema_version = self.VERSION
 
     def load(self) -> None:
-        if not json_store_exists(self.path):
-            return
-        loaded, normalized, legacy_groups, loaded_version = load_validated_json(
-            self.path, self._parse_payload
+        loaded, normalized, legacy_groups, loaded_version = self._storage.load() or (
+            {}, False, {}, self.VERSION,
         )
         self.records = loaded
         self.legacy_manual_groups = legacy_groups
@@ -800,24 +797,27 @@ class ChatterHistoryStore:
         """Preserve the released v8 input before publishing v9 state."""
         if self.loaded_schema_version != self.LEGACY_VERSION or not self.path.exists():
             return None
+        self._storage.require_current()
         target = self.path.parent / "migrations" / "twitch_chatters-v8-safety.json"
         if not target.exists():
-            atomic_write_bytes(target, self.path.read_bytes())
+            atomic_write_bytes(target, self.path.read_bytes(), before_replace=self._storage.require_current)
         return target
 
     def save(self) -> None:
         if not self.dirty:
             return
-        payload = {
+        self._storage.save(self._payload())
+        self.dirty = False
+        self.loaded_schema_version = self.VERSION
+
+    def _payload(self) -> dict[str, Any]:
+        return {
             "version": self.VERSION,
             "chatters": {
                 user_id: self.management_record(record)
                 for user_id, record in self.records.items()
             },
         }
-        atomic_write_json(self.path, payload)
-        self.dirty = False
-        self.loaded_schema_version = self.VERSION
 
     @staticmethod
     def management_record(record: ChatterRecord) -> dict[str, Any]:

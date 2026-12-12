@@ -71,6 +71,7 @@ from products.hub.core.diagnostics import DiagnosticsService
 from products.hub.config.product import ISSUE_TRACKER_URL
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.redaction import redact_secret_text
+from products.hub.core.preferences import GuardedHubPreferences
 from shared.streamhouse_ui import install_window_chrome
 from products.hub.core.settings import AppSettings, SettingsStore
 from products.hub.integrations.local_api import HubIntegrationController
@@ -547,7 +548,10 @@ class MainWindow(QMainWindow):
                 f"Could not load user groups: {error}",
                 source="DATA",
             )
-        self.music_player_config_store = MusicPlayerConfigStore()
+        prefs = self.window_state_store.settings
+        self.music_player_config_store = MusicPlayerConfigStore(
+            settings=prefs if isinstance(prefs, GuardedHubPreferences) else None,
+        )
         try:
             self.music_player_config = self.music_player_config_store.load()
         except (TypeError, ValueError) as error:
@@ -597,17 +601,9 @@ class MainWindow(QMainWindow):
         self.automation_queue_store = AutomationQueueStore(
             routine_store.path.with_name("queues.json")
         )
-        try:
-            self.automation_queue_store.load()
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            try:
-                self.automation_queue_store.reset()
-            except OSError:
-                pass
-            Logger.warning(
-                f"Could not load automation queues: {error}",
-                source="AUTOMATION",
-            )
+        self.automation_queue_store.load(
+            required_queue_ids=(routine.queue_id for routine in routine_store.routines),
+        )
         self.automation_queue_manager = AutomationQueueManager(
             self.automation_queue_store
         )
@@ -786,23 +782,11 @@ class MainWindow(QMainWindow):
                 f"Could not load anonymous AI test diagnostics: {error}",
                 source="AI",
             )
-        try:
-            routine_store.normalize_queue_assignments(
-                queue.queue_id for queue in self.automation_queue_store.queues
-            )
-        except OSError as error:
-            Logger.warning(
-                f"Could not normalize Automation queue assignments: {error}",
-                source="AUTOMATION",
-            )
-        try:
-            self.core_trigger_store.load()
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            self.core_trigger_store.triggers = []
-            Logger.warning(
-                f"Could not load Core automation triggers: {error}",
-                source="AUTOMATION",
-            )
+        self.core_trigger_store.load()
+        self.music_trigger_store.load()
+        self.automation_queue_store.require_assignments(
+            routine.queue_id for routine in routine_store.routines
+        )
         self.automation_timer_scheduler = AutomationTimerScheduler(
             self.core_trigger_store,
             self._handle_timer_automation_event,
@@ -814,14 +798,6 @@ class MainWindow(QMainWindow):
             self._handle_if_automation_event,
             parent=self,
         )
-        try:
-            self.music_trigger_store.load()
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            self.music_trigger_store.triggers = []
-            Logger.warning(
-                f"Could not load Music automation triggers: {error}",
-                source="AUTOMATION",
-            )
         self.music_player_service.automation_event.connect(
             self._handle_music_automation_event
         )
@@ -835,7 +811,8 @@ class MainWindow(QMainWindow):
                 f"Could not load Twitch chatter history: {error}",
                 source="TWITCH",
             )
-        self._migrate_and_sync_user_groups()
+        else:
+            self._migrate_and_sync_user_groups()
         try:
             self.session_store.load()
         except (OSError, ValueError, json.JSONDecodeError) as error:
@@ -9207,7 +9184,9 @@ class MainWindow(QMainWindow):
             if callable(load):
                 load()
         self.music_trigger_store.load()
-        self.automation_queue_store.load()
+        self.automation_queue_store.load(required_queue_ids=(
+            routine.queue_id for routine in self.twitch_command_trigger_store.routine_store.routines
+        ))
         self.custom_variable_store.load()
         self.channel_information_store.load()
         self.chatter_history.load()

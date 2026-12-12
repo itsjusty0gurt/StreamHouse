@@ -11,7 +11,9 @@ from products.hub.twitch.channel_information import (
     SocialLink,
     normalize_social_url,
 )
-from shared.streamhouse_runtime.json_store import JsonStoreCorruptionError
+from shared.streamhouse_runtime.json_store import (
+    JsonStoreCorruptionError, JsonWriteBlocked, UnsupportedJsonSchemaError,
+)
 
 
 class ChannelInformationStoreTests(unittest.TestCase):
@@ -74,83 +76,34 @@ class ChannelInformationStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected 3"):
             self.store.load()
 
-    def test_startup_missing_store_publishes_current_schema(self) -> None:
-        information = self.store.load_for_startup()
+    def test_missing_store_is_read_only_until_a_legitimate_save(self) -> None:
+        self.assertEqual(self.store.load_for_startup().schedule, "")
+        self.assertFalse(self.path.exists())
+        self.store.save(ChannelInformation(schedule="Saturday"))
+        self.assertEqual(ChannelInformationStore(self.path).load().schedule, "Saturday")
 
-        self.assertEqual(information.schedule, "")
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 3)
-        self.assertEqual(ChannelInformationStore(self.path).load().schedule, "")
-
-    def test_startup_replaces_obsolete_live_and_recovery_with_current_defaults(self) -> None:
-        self.path.parent.mkdir(parents=True)
-        obsolete = json.dumps({"version": 1, "schedule": "Old schedule"})
-        self.path.write_text(obsolete, encoding="utf-8")
-        self.path.with_suffix(".json.bak").write_text(obsolete, encoding="utf-8")
-
-        information = self.store.load_for_startup()
-
-        self.assertEqual(information.schedule, "")
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 3)
-        self.assertEqual(
-            json.loads(self.path.with_suffix(".json.bak").read_text(encoding="utf-8"))["version"],
-            3,
-        )
-
-    def test_startup_prefers_valid_current_recovery_over_obsolete_live(self) -> None:
-        self.path.parent.mkdir(parents=True)
-        self.path.write_text(json.dumps({"version": 1}), encoding="utf-8")
-        recovery = {
-            "version": 3,
-            "social_links": {},
-            "schedule": "Recovered schedule",
-            "rules": "Recovered rules",
-            "server_info": "Recovered server",
-        }
-        self.path.with_suffix(".json.bak").write_text(
-            json.dumps(recovery), encoding="utf-8"
-        )
-
-        information = self.store.load_for_startup()
-
-        self.assertEqual(information.schedule, "Recovered schedule")
-        self.assertEqual(ChannelInformationStore(self.path).load().rules, "Recovered rules")
-
-    def test_startup_repairs_obsolete_recovery_without_rewriting_current_live(self) -> None:
-        current = ChannelInformation(schedule="Current schedule")
-        self.store.save(current)
-        live_before = self.path.read_bytes()
-        self.path.with_suffix(".json.bak").write_text(
-            json.dumps({"version": 1}), encoding="utf-8"
-        )
-
-        loaded = ChannelInformationStore(self.path).load_for_startup()
-
-        self.assertEqual(loaded.schedule, "Current schedule")
-        self.assertEqual(self.path.read_bytes(), live_before)
-        self.assertEqual(
-            json.loads(self.path.with_suffix(".json.bak").read_text(encoding="utf-8"))["version"],
-            3,
-        )
-
-    def test_startup_recovers_corrupt_current_live_from_valid_current_backup(self) -> None:
-        self.store.save(ChannelInformation(schedule="Recovered"))
+    def test_startup_preserves_unsupported_or_corrupt_generations(self) -> None:
         self.store.save(ChannelInformation(schedule="Current"))
-        self.path.write_text('{"version": 3, "social_links":', encoding="utf-8")
-
-        information = ChannelInformationStore(self.path).load_for_startup()
-
-        self.assertEqual(information.schedule, "Recovered")
-        self.assertEqual(ChannelInformationStore(self.path).load().schedule, "Recovered")
-
-    def test_startup_rejects_corrupt_current_live_with_obsolete_backup(self) -> None:
-        self.path.parent.mkdir(parents=True)
-        self.path.write_text('{"version": 3, "social_links":', encoding="utf-8")
-        self.path.with_suffix(".json.bak").write_text(
-            json.dumps({"version": 1}), encoding="utf-8"
-        )
-
-        with self.assertRaises(JsonStoreCorruptionError):
-            self.store.load_for_startup()
+        current = self.path.read_bytes()
+        backup = self.path.with_suffix(".json.bak")
+        old = b'{"version": 1, "schedule": "Old"}'
+        bad = b'{"version": 3, "social_links":'
+        for primary, recovery, error in (
+            (old, old, UnsupportedJsonSchemaError),
+            (old, current, UnsupportedJsonSchemaError),
+            (current, old, UnsupportedJsonSchemaError),
+            (bad, current, JsonStoreCorruptionError),
+            (bad, old, JsonStoreCorruptionError),
+        ):
+            with self.subTest(primary=primary, recovery=recovery):
+                self.path.write_bytes(primary)
+                backup.write_bytes(recovery)
+                with self.assertRaises(error):
+                    self.store.load_for_startup()
+                with self.assertRaises(JsonWriteBlocked):
+                    self.store.save(ChannelInformation())
+                self.assertEqual(self.path.read_bytes(), primary)
+                self.assertEqual(backup.read_bytes(), recovery)
 
     def test_link_validation_is_permissive_but_blocks_spaces_and_line_breaks(self) -> None:
         self.assertEqual(normalize_social_url("discord.gg/example"), "https://discord.gg/example")

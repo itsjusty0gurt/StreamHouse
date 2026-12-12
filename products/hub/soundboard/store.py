@@ -7,9 +7,7 @@ from threading import RLock
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 from products.hub.soundboard.models import SoundboardButton, SoundboardPage
@@ -24,15 +22,13 @@ class SoundboardStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "twitch" / "soundboard.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.pages: list[SoundboardPage] = []
         self._lock = RLock()
 
     def load(self) -> list[SoundboardPage]:
         with self._lock:
-            if not json_store_exists(self.path):
-                self.pages = [SoundboardPage.create("Sounds")]
-                return deepcopy(self.pages)
-            pages = load_validated_json(self.path, self._parse_payload)
+            pages = self._storage.load()
             self.pages = pages or [SoundboardPage.create("Sounds")]
             return deepcopy(self.pages)
 
@@ -64,8 +60,7 @@ class SoundboardStore:
     def save(self) -> None:
         with self._lock:
             self._validate(self.pages)
-            atomic_write_json(
-                self.path,
+            self._storage.save(
                 {
                     "version": self.VERSION,
                     "pages": [asdict(page) for page in self.pages],

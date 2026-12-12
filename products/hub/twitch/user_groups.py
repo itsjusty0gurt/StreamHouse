@@ -6,11 +6,9 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from shared.streamhouse_runtime.json_store import (
+    GuardedJsonStore,
     UnsupportedJsonSchemaError,
-    atomic_write_bytes,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    save_guarded_json_batch,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -44,15 +42,16 @@ class UserGroupStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "memory" / "user_groups.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.groups: dict[str, UserGroup] = {
             group.group_id: group for group in SYSTEM_GROUPS
         }
         self.memberships: dict[str, set[str]] = {}
 
     def load(self) -> None:
-        if not json_store_exists(self.path):
-            return
-        groups, memberships = load_validated_json(self.path, self._parse_payload)
+        groups, memberships = self._storage.load() or (
+            {group.group_id: group for group in SYSTEM_GROUPS}, {},
+        )
         self.groups = groups
         self.memberships = memberships
 
@@ -114,7 +113,7 @@ class UserGroupStore:
         return " ".join(str(value).split())
 
     def save(self) -> None:
-        atomic_write_json(self.path, self.to_payload())
+        self._storage.save(self.to_payload())
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -219,13 +218,12 @@ class UserGroupService:
         """Convert released chatter v8 group state, then publish only v9 state."""
         legacy = dict(chatter.legacy_manual_groups)
         is_legacy_schema = chatter.loaded_schema_version == chatter.LEGACY_VERSION
+        self.store._storage.require_current()
+        chatter._storage.require_current()
         previous_memberships = {
             user_id: set(group_ids)
             for user_id, group_ids in self.store.memberships.items()
         }
-        previous_group_bytes = (
-            self.store.path.read_bytes() if self.store.path.exists() else None
-        )
         changed = self.sync_all_chatter_records(chatter, save=False)
         for user_id, old_group in legacy.items():
             if old_group == "Bots":
@@ -237,25 +235,21 @@ class UserGroupService:
                     SYSTEM_REGULARS_GROUP_ID, user_id, True
                 )
 
-        if is_legacy_schema:
-            chatter.create_v8_migration_backup()
-        if changed or is_legacy_schema or not self.store.path.exists():
-            try:
+        try:
+            if is_legacy_schema:
+                chatter.create_v8_migration_backup()
+                save_guarded_json_batch((
+                    (self.store._storage, self.store.to_payload(), None),
+                    (chatter._storage, chatter._payload(), None),
+                ))
+                chatter.dirty = False
+                chatter.loaded_schema_version = chatter.VERSION
+                chatter.legacy_manual_groups.clear()
+            elif changed or not self.store.path.exists():
                 self.store.save()
-            except Exception:
-                self.store.memberships = previous_memberships
-                raise
-        if is_legacy_schema:
-            try:
-                chatter.save()
-            except Exception:
-                self.store.memberships = previous_memberships
-                if previous_group_bytes is None:
-                    self.store.path.unlink(missing_ok=True)
-                else:
-                    atomic_write_bytes(self.store.path, previous_group_bytes)
-                raise
-            chatter.legacy_manual_groups.clear()
+        except Exception:
+            self.store.memberships = previous_memberships
+            raise
 
     def sync_chatter_record(
         self,
@@ -268,6 +262,9 @@ class UserGroupService:
         record = chatter.records.get(str(user_id).strip())
         if record is None:
             return False
+        if save:
+            self.store._storage.require_current()
+            chatter._storage.require_current()
         previous_memberships = (
             {
                 existing_id: set(group_ids)
@@ -296,6 +293,9 @@ class UserGroupService:
     def sync_all_chatter_records(
         self, chatter: ChatterHistoryStore, *, save: bool = True
     ) -> bool:
+        if save:
+            self.store._storage.require_current()
+            chatter._storage.require_current()
         previous_memberships = (
             {
                 user_id: set(group_ids)

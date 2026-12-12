@@ -56,9 +56,11 @@ class ActivityHistoryStoreTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            before = path.read_bytes()
             with self.assertRaises(JsonStoreCorruptionError):
                 ActivityHistoryStore(path).load()
-            self.assertEqual(len(list((path.parent / "corrupt").glob("activity-*.json"))), 1)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse((path.parent / "corrupt").exists())
 
     def test_obsolete_schema_is_rejected_before_alpha(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -68,7 +70,7 @@ class ActivityHistoryStoreTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+            with self.assertRaisesRegex(ValueError, "unsupported schema version"):
                 ActivityHistoryStore(path).load()
 
     def test_display_uses_elapsed_time_bands(self) -> None:

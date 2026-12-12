@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -16,11 +15,8 @@ from products.hub.automation.variable_registry import VariableDefinition, Variab
 from products.hub.automation.models import RoutineDefinition, RoutineGroup, TriggerEvent
 from products.hub.automation.routines import RoutineStore
 from shared.streamhouse_runtime.json_store import (
+    GuardedJsonStore,
     UnsupportedJsonSchemaError,
-    atomic_write_bytes,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 from shared.streamhouse_runtime.logger import Logger
@@ -166,84 +162,41 @@ class TwitchCommandTriggerStore:
         self.variable_registry = variable_registry
         self.triggers: list[TwitchCommandTrigger] = []
         self.external_path = self.path.with_name("external-commands.json")
+        self._storage = GuardedJsonStore(
+            self.path, self._parse_payload,
+            backup_parser=lambda payload: self._parse_payload(payload, check_links=False),
+        )
+        self._external_storage = GuardedJsonStore(self.external_path, self._parse_external_commands)
         self.external_commands: tuple[ExternalCommand, ...] = ()
         self.external_load_error = ""
 
-    def load(self) -> list[TwitchCommandTrigger]:
+    def load(self, *, initialize: bool = True) -> list[TwitchCommandTrigger]:
+        self._storage.invalidate()
+        self._external_storage.invalidate()
         self.routine_store.load()
-        if not json_store_exists(self.path):
-            self.triggers = []
-        else:
-            self.triggers = load_validated_json(self.path, self._parse_payload)
-        self.reconcile_managed_routines()
-        self._ensure_self_contained_defaults()
+        self.triggers = self._storage.load() or []
         self._load_external_commands()
+        if self.external_load_error:
+            self._storage.invalidate()
+            if not initialize:
+                raise OSError(self.external_load_error)
+        elif initialize:
+            self.reconcile_managed_routines()
+            self._ensure_self_contained_defaults()
         return list(self.triggers)
 
     def load_for_startup(self) -> list[TwitchCommandTrigger]:
-        """Load schema v6 or durably reset discarded pre-Alpha commands."""
-        try:
-            triggers = self.load()
-        except UnsupportedJsonSchemaError:
-            backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-            if backup_path.exists():
-                try:
-                    load_validated_json(backup_path, self._parse_payload)
-                except (OSError, TypeError, ValueError, json.JSONDecodeError):
-                    pass
-                else:
-                    atomic_write_bytes(self.path, backup_path.read_bytes())
-                    return self.load()
-            triggers = self.reset_obsolete_schema()
-            self._load_external_commands()
-            return triggers
-        self._repair_recovery_copy()
-        return triggers
+        return self.load()
 
-    def _repair_recovery_copy(self) -> None:
-        backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-        if not backup_path.exists():
-            return
-        try:
-            load_validated_json(backup_path, self._parse_payload)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
-            atomic_write_bytes(backup_path, self.path.read_bytes())
-
-    def reset_obsolete_schema(self) -> list[TwitchCommandTrigger]:
-        """Discard obsolete commands and rebuild current managed defaults."""
-        tracked_paths = {
-            path: path.read_bytes() if path.exists() else None
-            for target in (self.path, self.routine_store.path)
-            for path in (target, target.with_suffix(target.suffix + ".bak"))
-        }
-        previous_triggers = deepcopy(self.triggers)
-        previous_groups = deepcopy(self.routine_store.groups)
-        previous_routines = deepcopy(self.routine_store.routines)
-        try:
-            self.triggers = []
-            self.reconcile_managed_routines()
-            self.save()
-            self.save()
-            self._ensure_self_contained_defaults()
-        except (OSError, TypeError, ValueError):
-            self.triggers = previous_triggers
-            self.routine_store.groups = previous_groups
-            self.routine_store.routines = previous_routines
-            for path, content in tracked_paths.items():
-                if content is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    atomic_write_bytes(path, content)
-            raise
-        return list(self.triggers)
-
-    def _parse_payload(self, payload: object) -> list[TwitchCommandTrigger]:
+    def _parse_payload(
+        self, payload: object, *, check_links: bool = True, routine_lookup=None,
+    ) -> list[TwitchCommandTrigger]:
         if not isinstance(payload, dict):
             raise ValueError("Twitch command triggers must contain a JSON object.")
-        version = int(payload.get("version", 0))
-        if version != self.VERSION:
+        version = payload.get("version")
+        if type(version) is not int or version != self.VERSION:
             raise UnsupportedJsonSchemaError(
-                "Twitch command data uses a discarded pre-alpha schema and must be reset."
+                "Unsupported Twitch command format."
             )
         values = payload.get("triggers", [])
         if not isinstance(values, list):
@@ -262,7 +215,8 @@ class TwitchCommandTriggerStore:
                     if not trigger.routine_id:
                         raise ValueError("Twitch command trigger is missing its routine.")
                     self._validate_trigger(trigger)
-                    self._validate_routine(trigger)
+                    if check_links:
+                        self._validate_routine(trigger, routine_lookup)
                 except (TypeError, ValueError) as error:
                     raise ValueError("Twitch command data contains an invalid trigger.") from error
                 loaded.append(trigger)
@@ -283,6 +237,7 @@ class TwitchCommandTriggerStore:
         can be edited, assigned a new trigger, or deleted. Orphaned built-in
         routines are removed because default templates do not own routines.
         """
+        self._storage.require_current()
         active = {
             trigger.routine_id: trigger.trigger_id
             for trigger in self.triggers
@@ -308,8 +263,7 @@ class TwitchCommandTriggerStore:
         return detached, deleted
 
     def save(self) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {
                 "version": self.VERSION,
                 "triggers": [asdict(trigger) for trigger in self.triggers],
@@ -319,12 +273,8 @@ class TwitchCommandTriggerStore:
     def _load_external_commands(self) -> None:
         self.external_commands = ()
         self.external_load_error = ""
-        if not json_store_exists(self.external_path):
-            return
         try:
-            self.external_commands = load_validated_json(
-                self.external_path, self._parse_external_commands
-            )
+            self.external_commands = self._external_storage.load() or ()
         except (OSError, ValueError):
             self.external_load_error = (
                 "External Commands could not be loaded. Listings are unavailable until the file is recovered."
@@ -362,7 +312,7 @@ class TwitchCommandTriggerStore:
     def _save_external_commands(self, commands: tuple[ExternalCommand, ...]) -> None:
         if self.external_load_error:
             raise ValueError(self.external_load_error)
-        atomic_write_json(self.external_path, {
+        self._external_storage.save({
             "version": self.EXTERNAL_VERSION,
             "commands": [asdict(command) for command in commands],
         })
@@ -422,6 +372,11 @@ class TwitchCommandTriggerStore:
         if overlap:
             raise ValueError(f"Command name already used by an External Command: !{min(overlap)}")
 
+    def _require_current_links(self) -> None:
+        self._storage.require_current()
+        self._external_storage.require_current()
+        self.routine_store._storage.require_current()
+
     def add(
         self,
         name: str,
@@ -432,6 +387,7 @@ class TwitchCommandTriggerStore:
         global_cooldown_seconds: int = 10,
         user_cooldown_seconds: int = 30,
     ) -> TwitchCommandTrigger:
+        self._require_current_links()
         response = self._validated_response(response)
         trigger = TwitchCommandTrigger(
             trigger_id=uuid4().hex,
@@ -471,6 +427,7 @@ class TwitchCommandTriggerStore:
         global_cooldown_seconds: int = 10,
         user_cooldown_seconds: int = 30,
     ) -> TwitchCommandTrigger:
+        self._require_current_links()
         response = self._validated_response(response)
         trigger = TwitchCommandTrigger(
             trigger_id=uuid4().hex,
@@ -528,6 +485,7 @@ class TwitchCommandTriggerStore:
         trigger = self.get(trigger_id)
         if trigger is None:
             raise ValueError("The selected Twitch command trigger no longer exists.")
+        self._require_current_links()
         response = self._validated_response(response)
         candidate = TwitchCommandTrigger(
             trigger_id=trigger.trigger_id,
@@ -573,6 +531,7 @@ class TwitchCommandTriggerStore:
         trigger = self.get(trigger_id)
         if trigger is None:
             return False
+        self._require_current_links()
         self.triggers.remove(trigger)
         if delete_routine:
             self.routine_store.delete_managed(trigger.routine_id, self.MANAGED_BY)
@@ -606,6 +565,7 @@ class TwitchCommandTriggerStore:
         """
         if service_id not in SOCIAL_SERVICE_LABELS:
             raise ValueError("Unknown social service.")
+        self._require_current_links()
         information = information_store.snapshot()
         information.social_links[service_id] = SocialLink(include, normalize_social_url(url))
         triggers = deepcopy(self.triggers)
@@ -647,24 +607,26 @@ class TwitchCommandTriggerStore:
                 triggers.append(trigger)
             trigger.enabled = ready
         self.routine_store._validate_state(groups, routines)
-        related_files = {}
+        related_writes = []
         if groups != self.routine_store.groups or routines != self.routine_store.routines:
-            related_files[self.routine_store.path] = {
+            related_writes.append((self.routine_store._storage, {
                 "version": self.routine_store.VERSION,
                 "groups": [asdict(item) for item in groups],
                 "routines": [asdict(item) for item in routines],
-            }
+            }, None))
         if triggers != self.triggers:
-            related_files[self.path] = {
+            lookup = {routine.routine_id: routine for routine in routines}.get
+            related_writes.append((self._storage, {
                 "version": self.VERSION,
                 "triggers": [asdict(item) for item in triggers],
-            }
-        information_store.save(information, related_files=related_files)
+            }, lambda payload: self._parse_payload(payload, routine_lookup=lookup)))
+        information_store.save(information, related_writes=related_writes)
         self.triggers = triggers
         self.routine_store.groups = groups
         self.routine_store.routines = routines
 
     def reset_default(self, default_id: str) -> TwitchCommandTrigger:
+        self._require_current_links()
         definition = self._default_definition(default_id)
         existing = self.default(default_id)
         if existing is None:
@@ -735,6 +697,7 @@ class TwitchCommandTriggerStore:
     def _install_default(
         self, definition: DefaultCommandDefinition
     ) -> TwitchCommandTrigger:
+        self._require_current_links()
         trigger = self._trigger_for(definition)
         routine = self._routine_for(
             definition,
@@ -966,8 +929,8 @@ class TwitchCommandTriggerStore:
             ):
                 self.routine_store.delete_group(group.group_id)
 
-    def _validate_routine(self, trigger: TwitchCommandTrigger) -> None:
-        routine = self.routine_store.get(trigger.routine_id)
+    def _validate_routine(self, trigger: TwitchCommandTrigger, routine_lookup=None) -> None:
+        routine = (routine_lookup or self.routine_store.get)(trigger.routine_id)
         if (
             routine is None
             or routine.trigger_id != trigger.trigger_id

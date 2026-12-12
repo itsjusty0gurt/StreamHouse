@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 
 from products.hub.core.events import Events
 from products.hub.core.diagnostics import DiagnosticsService
+from products.hub.core.preferences import GuardedHubPreferences
 from shared.streamhouse_runtime.logger import Logger
 from products.hub.ui.main_window import MainWindow
 from products.hub.core.resources import resource_path
@@ -16,7 +17,6 @@ from shared.streamhouse_runtime.paths import smoke_test_enabled, user_data_root
 from shared.streamhouse_runtime.qt_settings import (
     HUB_APPLICATION_NAME,
     ORGANIZATION_NAME,
-    streamhouse_qsettings,
 )
 from products.hub.core.window_state import WindowStateStore
 from products.hub.version import HUB_VERSION, read_bundled_development_label
@@ -94,6 +94,7 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
 
     Logger.timer_start("Application startup")
     development_version_label = read_bundled_development_label()
+    window_state = WindowStateStore()
 
     Logger.info(
         "Creating Qt application.",
@@ -112,11 +113,10 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
         source="UI",
     )
 
-    window_settings = streamhouse_qsettings(HUB_APPLICATION_NAME)
     data_root = _resolved_data_root(diagnostics)
     module_registry = create_bundled_module_registry()
     window = MainWindow(
-        window_state_store=WindowStateStore(window_settings),
+        window_state_store=window_state,
         diagnostics_service=diagnostics,
         module_registry=module_registry,
         data_root=data_root,
@@ -151,7 +151,14 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
     if diagnostics is not None:
         diagnostics.checkpoint("startup complete")
 
-    exit_code = application.exec()
+    preferences = window_state.settings
+    if isinstance(preferences, GuardedHubPreferences):
+        preferences.start_worker()
+    try:
+        exit_code = application.exec()
+    finally:
+        if isinstance(preferences, GuardedHubPreferences):
+            preferences.finish()
 
     Logger.info(
         f"Qt event loop ended with exit code {exit_code}.",

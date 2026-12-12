@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -13,6 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Iterable, Mapping
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
+from shared.streamhouse_runtime.store_presence import publish_store, retire_store, verify_store_inventory
 from products.hub.automation.core_triggers import CoreTriggerStore
 from products.hub.automation.custom_variables import CustomVariableStore
 from products.hub.automation.queues import DEFAULT_PENDING_LIMIT, AutomationQueueStore
@@ -183,6 +185,7 @@ class BackupManager:
         self.safety_directory = self.backup_directory / "safety"
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.contributors = contributors
+        self._profile_guard_required = (self.project_root / "profile.json").exists()
 
     @classmethod
     def components_for(
@@ -212,6 +215,7 @@ class BackupManager:
         preset: BackupPreset | str = BackupPreset.RECOMMENDED,
         selected: Iterable[BackupComponent | str] = (),
     ) -> BackupSummary:
+        self._check_marked_profile_sources("Manual backup")
         components = self.components_for(preset, selected)
         payloads = self._snapshot(components)
         counts: dict[str, int] = {}
@@ -254,6 +258,8 @@ class BackupManager:
         destination: Path | None = None,
     ) -> Path:
         backup_type = self._normalize_type(label)
+        operation = f"{backup_type.capitalize()} backup"
+        source_generation = self._check_marked_profile_sources(operation, capture_generation=True)
         selected = self.components_for(preset, components)
         payloads = self._snapshot(selected)
         encoded = {
@@ -341,6 +347,13 @@ class BackupManager:
                     archive.writestr(
                         f"components/{component.value}.json", content
                     )
+            # Every archive we publish is eligible for Restore, not just automatic ones.
+            self._read_archive(temporary)
+            if self._check_marked_profile_sources(operation, capture_generation=True) != source_generation:
+                raise BackupError(
+                    f"{operation} blocked: profile sources changed during staging. "
+                    "No archive was replaced. Try again after profile activity settles."
+                )
             os.replace(temporary, destination)
         finally:
             temporary.unlink(missing_ok=True)
@@ -350,6 +363,7 @@ class BackupManager:
         return destination
 
     def create_daily_if_needed(self) -> Path | None:
+        self._check_marked_profile_sources("Automatic backup")
         components = self.components_for(BackupPreset.RECOMMENDED)
         payloads = self._snapshot(components)
         digest = hashlib.sha256(
@@ -373,6 +387,49 @@ class BackupManager:
             except (BadZipFile, KeyError, ValueError, json.JSONDecodeError):
                 pass
         return self.create("automatic", preset=BackupPreset.RECOMMENDED)
+
+    def _check_marked_profile_sources(
+        self, operation: str, *, capture_generation: bool = False,
+    ) -> tuple[tuple[str, str], ...] | None:
+        from products.hub.core.profile_compatibility import (
+            MANIFEST_FILENAME, ProfileStartupBlocked, _check_manifest, _check_private_stores, _check_stores,
+            profile_store_generation,
+        )
+
+        # Current writable Hub profiles are always marked. Explicit backup
+        # tools for unmarked inputs are not given a new migration policy here.
+        try:
+            marker = self.project_root / MANIFEST_FILENAME
+            try:
+                marker.lstat()
+            except FileNotFoundError as error:
+                if self._profile_guard_required:
+                    raise ProfileStartupBlocked("The profile manifest is missing.") from error
+                return None
+            self._profile_guard_required = True
+            _check_manifest(marker)
+            root = self.project_root.resolve()
+            generation = profile_store_generation(root) if capture_generation else None
+            _check_stores(root)
+            _check_private_stores(root)
+            if capture_generation and profile_store_generation(root) != generation:
+                raise BackupError(
+                    f"{operation} blocked: profile sources changed during validation. "
+                    "No archive was replaced. Try again after profile activity settles."
+                )
+            return generation
+        except ProfileStartupBlocked as error:
+            raise BackupError(
+                f"{operation} blocked: profile sources did not validate. {error} "
+                "Leave the existing files in place and check the selected profile."
+            ) from error
+        except BackupError:
+            raise
+        except (OSError, ValueError) as error:
+            raise BackupError(
+                f"{operation} blocked: profile sources did not validate. "
+                "Hub could not safely read the profile. Check access and retry."
+            ) from error
 
     def latest(self, backup_type: str | None = None) -> Path | None:
         directories = (
@@ -415,6 +472,7 @@ class BackupManager:
         create_safety: bool = True,
         active_stream_id: str = "",
     ) -> RestoreReport:
+        self._check_marked_profile_sources("Restore")
         archive = Path(archive)
         manifest, payloads = self._read_archive(archive)
         available = {BackupComponent(name) for name in manifest["components"]}
@@ -437,6 +495,8 @@ class BackupManager:
                 safety = self.create(
                     "safety", preset=BackupPreset.EVERYTHING_ELIGIBLE
                 )
+            except BackupError as error:
+                raise BackupError(f"Restore stopped because the safety backup failed. {error}") from error
             except Exception as error:
                 raise BackupError(
                     "Restore stopped because the safety backup failed."
@@ -1667,27 +1727,38 @@ class BackupManager:
             for target in targets
         }
         staged: dict[Path, Path] = {}
-        try:
-            for target, content in writes.items():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_suffix(target.suffix + ".restore")
-                temporary.write_bytes(content)
-                staged[target] = temporary
-            for target, temporary in staged.items():
-                os.replace(temporary, target)
-            for target in deletes:
-                target.unlink(missing_ok=True)
-        except Exception:
-            for temporary in staged.values():
-                temporary.unlink(missing_ok=True)
-            for target, content in previous.items():
-                if content is None:
+        committed: list[Path] = []
+        with ExitStack() as inventory:
+            try:
+                for target, content in writes.items():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = target.with_suffix(target.suffix + ".restore")
+                    temporary.write_bytes(content)
+                    staged[target] = temporary
+                for target in targets:
+                    verify_store_inventory(target)
+                for target in writes:
+                    inventory.enter_context(publish_store(target))
+                for target, temporary in staged.items():
+                    os.replace(temporary, target)
+                    committed.append(target)
+                for target in deletes:
                     target.unlink(missing_ok=True)
-                else:
-                    rollback = target.with_suffix(target.suffix + ".rollback")
-                    rollback.write_bytes(content)
-                    os.replace(rollback, target)
-            raise
+                    committed.append(target)
+            except Exception:
+                for temporary in staged.values():
+                    temporary.unlink(missing_ok=True)
+                for target in reversed(committed):
+                    content = previous[target]
+                    if content is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        rollback = target.with_suffix(target.suffix + ".rollback")
+                        rollback.write_bytes(content)
+                        os.replace(rollback, target)
+                raise
+        for target in deletes:
+            retire_store(target)
 
     def _expand_restore_dependencies(
         self,
@@ -1827,7 +1898,15 @@ class BackupManager:
             key=lambda path: path.stat().st_mtime,
             reverse=True,
         )
-        for obsolete in archives[self.AUTOMATIC_RETENTION :]:
+        verified = []
+        for archive in archives:
+            try:
+                manifest, _ = self._read_archive(archive)
+            except BackupError:
+                continue  # Keep unreadable evidence; it earns no retention slot.
+            if manifest.get("backup_type") == "automatic":
+                verified.append(archive)
+        for obsolete in verified[self.AUTOMATIC_RETENTION :]:
             obsolete.unlink(missing_ok=True)
 
     def _rewrite_archive(

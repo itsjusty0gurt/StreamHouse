@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import os
 import stat
+from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
+from threading import RLock
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -15,7 +18,13 @@ from shared.streamhouse_runtime.paths import DATA_DIRECTORY_ENV, DATA_DIRECTORY_
 PROFILE_DIRECTORY = "Streamhouse Hub Profiles"
 MANIFEST_FILENAME = "profile.json"
 STORAGE_EPOCH = 1
-READER_CAPABILITIES = frozenset({"hub-profile-v1", "twitch-trigger-catalog-0.4"})
+INVENTORY_CAPABILITY = "established-stores-v1"
+READER_CAPABILITIES = frozenset({"hub-profile-v1", "twitch-trigger-catalog-0.4", INVENTORY_CAPABILITY})
+SECRET_NAMES = frozenset({
+    "twitch-token.dat", "twitch-bot-token.dat",
+    "obs/password.dat", "twitch/soundboard-relay-key.dat",
+})
+PREFERENCE_NAME = "hub-ui.ini"
 
 # Pass 1 admits current headers only. Public legacy inputs will be handled by
 # migration, not by the old startup reset paths. Owners still own field schemas.
@@ -36,6 +45,82 @@ _HEADERS = {
 
 class ProfileStartupBlocked(RuntimeError):
     """A user-facing reason for refusing writable startup."""
+
+
+def _tracked_store(name: str) -> bool:
+    if name in _HEADERS or name in SECRET_NAMES or name == PREFERENCE_NAME:
+        return True
+    parent, _, filename = name.rpartition("/")
+    if parent != "counters" or not filename.endswith(".json"):
+        return False
+    from products.hub.counters.models import validate_counter_id
+    try:
+        return validate_counter_id(filename[:-5]) == filename[:-5]
+    except ValueError:
+        return False
+
+
+class ProfileStoreInventory:
+    """Record establishment before publication; retire only explicit deletions."""
+
+    def __init__(self, root: Path) -> None:
+        self.manifest = root / MANIFEST_FILENAME
+        self._lock = RLock()
+        self._raw = self.manifest.read_bytes()
+        self._document = json.loads(self._raw)
+        self._names = set(self._document.get("established_stores", ()))
+
+    def contains(self, name: str) -> bool:
+        with self._lock:
+            return name in self._names
+
+    def _require_current(self) -> None:
+        if self.manifest.read_bytes() != self._raw:
+            raise OSError("Profile inventory changed; restart before writing.")
+
+    def _save(self, names: set[str]) -> None:
+        candidate = {**self._document, "established_stores": sorted(names),
+                     "required_reader_capabilities": sorted(READER_CAPABILITIES)}
+        raw = (json.dumps(candidate, indent=2) + "\n").encode("utf-8")
+        atomic_write_bytes(self.manifest, raw, before_replace=self._require_current)
+        self._document, self._raw, self._names = candidate, raw, names
+
+    def adopt_verified(self, names: set[str]) -> None:
+        if names - self._names or INVENTORY_CAPABILITY not in self._document["required_reader_capabilities"]:
+            self._save(self._names | names)
+
+    @contextmanager
+    def publishing(self, name: str, path: Path):
+        if not _tracked_store(name):
+            yield
+            return
+        with self._lock:
+            self._require_current()
+            new = name not in self._names
+            if new:
+                self._save(self._names | {name})
+            try:
+                yield
+            except Exception:
+                if new and not path.exists():
+                    self.retire(name)
+                raise
+
+    def retire(self, name: str) -> None:
+        with self._lock:
+            if name in self._names:
+                try:
+                    (self.manifest.parent / name).lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise OSError("Cannot retire a store that is still present.")
+                self._save(self._names - {name})
+
+    def verify(self, name: str) -> None:
+        if _tracked_store(name):
+            with self._lock:
+                self._require_current()
 
 
 def resolve_profile(explicit: Path | None) -> tuple[Path, Path, bool]:
@@ -85,20 +170,52 @@ def _check_manifest(path: Path) -> None:
         raise ProfileStartupBlocked("The profile's reader capability list is invalid.")
     if "hub-profile-v1" not in required or set(required) - READER_CAPABILITIES:
         raise ProfileStartupBlocked("This profile requires capabilities that this Hub build does not have.")
+    names = value.get("established_stores")
+    if INVENTORY_CAPABILITY in required or names is not None:
+        if (INVENTORY_CAPABILITY not in required or not isinstance(names, list)
+            or not all(isinstance(name, str) and _tracked_store(name) for name in names)
+            or len(names) != len(set(names))):
+            raise ProfileStartupBlocked("The profile's established-store inventory is invalid.")
     try:
         UUID(value["profile_id"])
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise ProfileStartupBlocked("The profile identity is missing or invalid.") from error
 
 
-def _check_stores(root: Path) -> None:
+def _profile_headers(root: Path) -> dict[str, int]:
     headers = dict(_HEADERS)
     for child in _entries(root / "counters"):
         name = child.name.removesuffix(".bak")
         if name.endswith(".json"):
             headers.setdefault(f"counters/{name}", 2)
+    return headers
+
+
+def profile_store_generation(root: Path) -> tuple[tuple[str, str], ...]:
+    """Backup compares the exact validated source generations around staging."""
+    fingerprints = []
+    for relative in sorted((*_profile_headers(root), MANIFEST_FILENAME)):
+        for name in (relative, relative + ".bak"):
+            path = root / name
+            if not path.resolve().is_relative_to(root):
+                raise ProfileStartupBlocked(f"{name} points outside the protected profile.")
+            try:
+                content = path.read_bytes()
+            except FileNotFoundError:
+                continue
+            fingerprints.append((name, sha256(content).hexdigest()))
+    return tuple(fingerprints)
+
+
+def _check_stores(root: Path) -> None:
+    manifest = root / MANIFEST_FILENAME
+    if manifest.exists():
+        for relative in _payload(manifest).get("established_stores", ()):
+            path = root / relative
+            if not path.is_file() or not path.resolve().is_relative_to(root):
+                raise ProfileStartupBlocked(f"Previously established store {relative} is missing or inaccessible.")
     documents: dict[str, dict] = {}
-    for relative, version in headers.items():
+    for relative, version in _profile_headers(root).items():
         primary = root / relative
         backup = primary.with_suffix(".json.bak")
         if not primary.resolve().is_relative_to(root) or not backup.resolve().is_relative_to(root):
@@ -119,6 +236,96 @@ def _check_stores(root: Path) -> None:
                 if relative == "twitch/event_triggers.json":
                     _check_twitch_catalog(value)
     _check_core_automation(root, documents)
+    _check_guarded_stores(root)
+
+
+def _check_private_stores(root: Path) -> None:
+    from products.hub.core.preferences import GuardedHubPreferences
+    from products.hub.core.secret_store import SecretStore
+    from products.hub.twitch.token_store import TwitchTokenStore
+
+    for name in (*sorted(SECRET_NAMES), PREFERENCE_NAME):
+        path = root / name
+        if not path.resolve().is_relative_to(root):
+            raise ProfileStartupBlocked(f"{name} points outside the protected profile.")
+        try:
+            if name == PREFERENCE_NAME:
+                GuardedHubPreferences(path)
+            elif name.startswith("twitch-"):
+                TwitchTokenStore(path).load()
+            else:
+                SecretStore(path).load()
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            raise ProfileStartupBlocked(f"{name} could not be validated. Its contents were preserved.") from None
+
+
+def _check_guarded_stores(root: Path) -> None:
+    """Validate the scoped write owners before writable startup or Backup."""
+    from products.hub.automation.core_triggers import CoreTriggerStore
+    from products.hub.automation.custom_variables import CustomVariableStore
+    from products.hub.automation.quick_actions import QuickActionStore
+    from products.hub.automation.queues import AutomationQueueStore
+    from products.hub.automation.routines import RoutineStore
+    from products.hub.core.settings import SettingsStore
+    from products.hub.counters.store import CounterStore
+    from products.hub.integrations.music_triggers import MusicTriggerStore
+    from products.hub.modules.settings import ModuleEnablementStore
+    from products.hub.obs_service.config import ObsConfigStore
+    from products.hub.obs_service.triggers import ObsTriggerStore
+    from products.hub.soundboard.store import SoundboardStore
+    from products.hub.soundboard.relay import SoundboardRelayConfigStore
+    from products.hub.twitch.activity_history import ActivityHistoryStore
+    from products.hub.twitch.automation_triggers import TwitchEventTriggerStore
+    from products.hub.twitch.chatter_history import ChatterHistoryStore
+    from products.hub.twitch.channel_information import ChannelInformationStore
+    from products.hub.twitch.commands import TwitchCommandTriggerStore
+    from products.hub.twitch.session_history import StreamSessionStore
+    from products.hub.twitch.user_groups import UserGroupStore
+
+    routine_store = RoutineStore(root / "automation/routines.json")
+    queue = AutomationQueueStore(root / "automation/queues.json")
+    commands = TwitchCommandTriggerStore(root / "twitch/commands.json", routine_store)
+    counters = CounterStore(root / "counters")
+    obs = ObsConfigStore(root / "obs/connection.json")
+    relay = SoundboardRelayConfigStore(root / "twitch/soundboard-relay.json")
+
+    def check_counters() -> None:
+        for definition in counters.list_definitions():
+            counters.read_data(definition.counter_id)
+
+    checks = (
+        (routine_store.path, routine_store.load),
+        (queue.path, lambda: queue.load(
+            required_queue_ids=(routine.queue_id for routine in routine_store.routines), initialize=False,
+        )),
+        (commands.path, lambda: commands.load(initialize=False)),
+        (counters.index_path, check_counters),
+        (obs.path, obs.load_config),
+        (relay.path, relay.load_config),
+        (root / "config/modules.json", lambda: ModuleEnablementStore(root / "config/modules.json")),
+        *((store.path, store.load) for store in (
+            SettingsStore(root / "config/settings.json"),
+            CustomVariableStore(root / "automation/variables.json"),
+            QuickActionStore(root / "automation/quick_actions.json"),
+            CoreTriggerStore(root / "automation/core_triggers.json", routine_store),
+            MusicTriggerStore(root / "automation/music_triggers.json", routine_store),
+            ObsTriggerStore(root / "obs/triggers.json", routine_store),
+            TwitchEventTriggerStore(root / "twitch/event_triggers.json", routine_store),
+            SoundboardStore(root / "twitch/soundboard.json"),
+            ChannelInformationStore(root / "twitch/channel-information.json"),
+            ActivityHistoryStore(root / "memory/twitch_activity.json"),
+            ChatterHistoryStore(root / "memory/twitch_chatters.json"),
+            StreamSessionStore(root / "memory/stream_sessions.json"),
+            UserGroupStore(root / "memory/user_groups.json"),
+        )),
+    )
+    for path, check in checks:
+        try:
+            check()
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
+            raise ProfileStartupBlocked(
+                f"{path.relative_to(root).as_posix()} could not be opened safely: {error}"
+            ) from error
 
 
 def _check_twitch_catalog(payload: dict) -> None:
@@ -171,7 +378,7 @@ def _check_core_automation(root: Path, documents: dict[str, dict]) -> None:
         raise ProfileStartupBlocked("Twitch trigger definitions and routine links could not be validated.") from error
 
 
-def admit_profile(root: Path, legacy: Path, is_default: bool) -> None:
+def admit_profile(root: Path, legacy: Path, is_default: bool) -> ProfileStoreInventory:
     """Caller holds the canonical profile mutex throughout preflight and use."""
     entries = _entries(root)
     manifest = root / MANIFEST_FILENAME
@@ -184,7 +391,13 @@ def admit_profile(root: Path, legacy: Path, is_default: bool) -> None:
                 raise ProfileStartupBlocked(f"{entry.name} is a linked entry in the protected profile.")
         _check_manifest(manifest)
         _check_stores(root)
-        return
+        _check_private_stores(root)
+        inventory = ProfileStoreInventory(root)
+        inventory.adopt_verified({
+            name for name in (*_profile_headers(root), *SECRET_NAMES, PREFERENCE_NAME)
+            if _tracked_store(name) and (root / name).is_file()
+        })
+        return inventory
     if entries or (is_default and _entries(legacy)):
         raise ProfileStartupBlocked(
             "Existing Hub data needs a staged upgrade. This Pass 1 build does not migrate it. "
@@ -194,4 +407,6 @@ def admit_profile(root: Path, legacy: Path, is_default: bool) -> None:
         "profile_id": str(uuid4()),
         "storage_epoch": STORAGE_EPOCH,
         "required_reader_capabilities": sorted(READER_CAPABILITIES),
+        "established_stores": [],
     }, indent=2).encode("utf-8") + b"\n")
+    return ProfileStoreInventory(root)

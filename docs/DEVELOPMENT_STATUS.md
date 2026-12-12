@@ -51,6 +51,124 @@
 
 ## Active development focus
 
+**Core Data Integrity Pass 2 — started 2026-12-11.** Development is on
+`codex/hub-data-integrity-pass-2`, based on untouched, accepted Pass 1
+(`c977c663`). The first slice is a non-mutating, typed JSON inspection API
+in the shared storage boundary. It validates the primary and backup
+separately, never promotes a backup, and does not treat rejected data or a
+missing established store as new. It retains a fingerprint of each validated
+generation for the write guard. The caller still supplies authoritative
+membership and any evidence not represented by recognized recovery files.
+This initial classification-only slice passed 42 focused tests, including
+the resolver extracted from the installed public 0.2.1-alpha executable
+without launching its GUI. This initial slice did not qualify Pass 2 on its own.
+Automation Stability Pass 2B is suspended at
+unaccepted checkpoint `e2f6a3a`; Twitch freeze, release promotion, and OBS
+development remain suspended.
+
+**Core Data Integrity Pass 2 — guarded Automation stores.** Queue writes
+and Core, Music, OBS, and Twitch event-trigger writes, including First
+Message state, now use a shared permission tied to the inspected primary and
+backup bytes. Failed loads and stale permissions cannot reset or quarantine
+files, replace backups, or start a trigger link mutation. New saves retain
+an existing known-good backup; the first backup is seeded only by a
+validated prior primary. Normal profile startup uses the same guards for
+validation before writable services. Marked profiles block automatic backup
+and manual restore when sources cannot be validated. Core v2 trigger inputs
+are preserved for the staged migrator rather than being rewritten at runtime.
+Missing custom queues referenced by routines block startup without reassigning
+those routines. Competing guarded writers in the same process cannot both
+publish from one generation.
+The focused gate passed **244 tests and 86 subtests**, exit 0, including
+Hub preflight, the installed legacy package resolver, the guarded stores,
+backup/restore rejection, and existing AI shared-storage consumers. Changed
+Python files compiled and `git diff --check` passed.
+Cross-store crash atomicity, other store owners, and packaged/full validation
+are outside this slice and remain outstanding.
+
+**Core Data Integrity Pass 2 — extended Hub JSON coverage.** The same
+generation-bound guard now covers routines and nested tasks, global Variables,
+Twitch commands and External Commands, Hub settings and module enablement,
+Counter definitions and individual values, Quick Actions, Channel Information,
+viewer and session stores, Soundboard, and the OBS/relay configuration JSON.
+Timer definitions already use the guarded Core trigger store. Rejected inputs
+stay in place; a missing file for a known Counter cannot become zeroed data.
+Routine normalization takes effect in memory but does not publish on load.
+Paired Channel Information and chatter/group writes check all permitted
+generations before publishing and compensate ordinary I/O failures.
+Automatic Backup checks the marked profile before and after staging, checks
+the archive itself, and rotates only verified automatic archives. A failed
+source or unreadable archive cannot consume a healthy archive's retention slot.
+Focused validation: **129 tests and 26 subtests** for Automation, Variables,
+commands' Channel Information writes, and user groups; **88 tests and 14
+subtests** for archive retention, profile preflight, guarded stores, shared
+storage, and OBS; **18 tests** in the MainWindow-focused run (which also
+selected the new persistence regressions); **33 tests and 15 subtests**
+for Soundboard with localhost access; and **254 tests and 68 subtests** for
+settings, Counters, Live workspace, Twitch command/module and history stores,
+and provider triggers and timers. Those final focused runs exited 0 with no
+native exit. Python compilation and `git diff --check` passed. These are
+overlapping focused runs, not the full regression or packaged acceptance gate.
+
+**Core Data Integrity Pass 2 — private stores and restart detection.** All
+four DPAPI owners now require a validated ciphertext generation before
+replacement or explicit deletion; they do not copy secrets into backups.
+Bound Hub preferences stage Qt INI updates and validate typed values and layout
+headers. If Qt rejects an opaque layout during restore, the preference owner
+is blocked from saving, including at shutdown. The profile manifest records
+established stores before their first publication; missing recorded files
+block startup and archive publication even when no recovery copy remains.
+Optional stores are not listed until first use, and explicit deletion retires
+the applicable entry. Focused coverage includes real disposable Windows DPAPI
+rotation and sign-out, stale writes and clears, optional first-run stores,
+restart detection, interrupted publication, and Qt save/restore.
+
+Final coverage audit: the manifest's allowlist covers all primary Hub JSON
+stores, named Counter values, the four protected secret files, and the
+profile-local preferences file. Existing Backup restore publication tracks
+explicitly established or retired members without adding a recovery
+transaction. Session logs, support bundles, runtime markers, user-selected
+external files, the standalone Music Player's data, and Streamhouse AI
+data are not profile stores. Hub still uses its own private INI namespace.
+Final focused runs passed **233 tests and 42 subtests** for persistence,
+startup, authentication, Backup, and preferences, plus **17** selected
+MainWindow/Raid tests. Both runs exited 0 without a native exit. All 59
+changed Python files compiled and `git diff --check` passed.
+
+Remaining: no recovery history can be inferred for files that disappeared
+before inventory adoption, or if the entire profile and its manifest are
+removed. An interruption between reservation and publication
+may block the next launch without changing the original data. There is no
+automatic repair. Crash-atomic multi-store migration, restore and transfer
+remain Pass 3.
+
+**2026-12-11 — Core Data Integrity Pass 2 accepted; not merged.** The first
+acceptance review found a missing-primary settings incident: startup and
+automatic backup refused the damaged source, but manual backup published
+schema-only settings that Restore accepted. Manual, safety, and automatic
+backups now use the same marked-profile source validation and generation
+checks, and validate the staged archive before publication. Manual preview
+explains why a source is blocked. No healthy archive is replaced by a failed
+attempt. Tests cover a missing established settings primary with and without
+its recovery copy, valid and invalid source changes during staging, and
+restoring a healthy archive with the normal safety backup enabled. The
+release Backup/Restore fixture now loads the current settings generation
+before saving; the write guard is unchanged.
+
+Focused validation passed **87 tests and 14 subtests**. The full suite passed
+**2,071 tests and 576 subtests** in one uninterrupted run, exit 0, with no
+failures, errors, skips, or native exits. All 60 changed Python files compiled
+and `git diff --check` passed. The isolated Windows package
+`Version 0.4.0-alpha — Core Data Integrity Pass 2` passed an offscreen cold
+start and restart, both with clean shutdown and persisted preferences. Tests
+executing the bundled startup and backup code verified byte-for-byte
+preservation on rejection and successful restore for all three archive types.
+Windows product/file versions remain `0.3.0-alpha`. Executable SHA-256:
+`2fd6c59a44de65006d3b0c25fc0e6d8cbabfade4f85a27f74a4bdd176718e322`.
+No production profile, normal distribution, or live Twitch session was used.
+Pass 3, release promotion, Twitch freeze, and OBS development remain suspended;
+this is Pass 2 acceptance, not release qualification.
+
 **Core Profile Compatibility Pass 1 — packaged acceptance passed; separate
 from release qualification.** Hub holds the canonical profile mutex before
 admission or writable services. The new default namespace and its Qt settings
