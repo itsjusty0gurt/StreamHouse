@@ -407,7 +407,8 @@ class BackupManager:
                     raise ProfileStartupBlocked("The profile manifest is missing.") from error
                 return None
             self._profile_guard_required = True
-            _check_manifest(marker)
+            if "pending_transaction" in _check_manifest(marker):
+                raise ProfileStartupBlocked("The profile has an unfinished transaction. Reopen Hub to recover it.")
             root = self.project_root.resolve()
             generation = profile_store_generation(root) if capture_generation else None
             _check_stores(root)

@@ -131,6 +131,49 @@ overwrite the maintainer's repairs during implementation or upgrade testing.
    disposable profiles, with no live credentials, Twitch writes or existing
    quarantine recovery. Review release blockers separately from the hang.
 
+### Pass 3 slices
+
+| Slice | Scope | Independent gate |
+| --- | --- | --- |
+| **3A — Core recovery coordinator** | Cold-profile JSON transactions and startup recovery; no feature writers are moved yet. | Interrupted writes and replay, reader capability, profile identity, generation checks, and inert stale journals. |
+| **3B — Automatic public Alpha migration** | Prove the released schema matrix, verify an idle source, convert a complete snapshot, and publish a separate profile with a one-time import record. Never alter the original source. | Real released Windows fixtures; byte-identical originals and no discoverable partial destination. |
+| **3C — Paired stores, Restore, and transfer** | Route paired-store work through Core, preserve the dependency graph and recovery copies, and use restart-to-apply for Restore. Keep same-identity DPAPI data protected; portable archives exclude secrets. | Selected restore/transfer and paired-store crash tests; no old permissions, unrelated writes, or credential resurrection. |
+| **3D — Combined qualification** | Run the combined fault matrix, uninterrupted full regression, and isolated package checks without using production profiles. | Installer and portable scenarios, released binary boundaries, archive retention, and Windows storage durability qualification. |
+
+### Pass 3A protocol
+
+See [ADR 0004](../decisions/0004-durable-profile-transactions.md) for the
+accepted journal and publication decision.
+
+Hub Core runs recovery under the canonical profile lock, on its owning
+thread, before normal validation of live stores or binding writers. The
+coordinator accepts registered JSON primaries with expected byte fingerprints.
+It validates the complete proposed JSON state with existing store validators
+and verifies private stores in place. The immutable journal records the
+before and after images, unchanged JSON and recovery-copy fingerprints, the
+profile identity, and the preceding transaction ID. It contains no DPAPI or
+Qt preference copies and is not part of a portable backup or support bundle.
+Existing recovery copies are read and guarded; 3A cannot overwrite them.
+
+The profile manifest supplies the commit decision. It first anchors the
+journal ID and digest, the resulting inventory, and the new required
+`profile-transactions-v1` reader capability in one replacement. Before that
+replacement no live store changes. Recovery checks the entire generation and
+journal before applying changes; each target must match its exact before or
+after image. Already-applied changes are skipped. After validating the
+result, Core replaces the manifest again to record completion and remove the
+pending pointer. Unreferenced journals, including completed ones, are never
+replayed. Missing or untrusted evidence blocks writable startup and archive
+creation rather than guessing a recovery. Pass 2 rejects the new capability;
+profiles that have not begun transactions do not acquire it.
+
+Process interruption is tested separately from real power-loss durability.
+This protocol does not protect against deliberate rollback of both the
+authoritative manifest and journal, non-cooperating writers, or storage loss.
+3A does not install migration adapters, alter credentials, switch any runtime
+writer, or replace the existing Restore publication path. Temporary and
+retained journal evidence is not pruned by this slice.
+
 ## Regression gates
 
 - Replay the incident with synthetic v4 files, a newer event type, original

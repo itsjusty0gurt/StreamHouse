@@ -1,4 +1,4 @@
-"""Non-mutating Hub startup checks, except first admission of an empty root."""
+"""Compatibility and inventory checks before writable Hub startup."""
 
 from __future__ import annotations
 
@@ -10,16 +10,22 @@ from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from shared.streamhouse_runtime.json_store import atomic_write_bytes
 from shared.streamhouse_runtime.paths import DATA_DIRECTORY_ENV, DATA_DIRECTORY_NAME
 
+if TYPE_CHECKING:
+    from products.hub.core.single_instance import HubInstanceLock
+
 PROFILE_DIRECTORY = "Streamhouse Hub Profiles"
 MANIFEST_FILENAME = "profile.json"
 STORAGE_EPOCH = 1
 INVENTORY_CAPABILITY = "established-stores-v1"
-READER_CAPABILITIES = frozenset({"hub-profile-v1", "twitch-trigger-catalog-0.4", INVENTORY_CAPABILITY})
+TRANSACTION_CAPABILITY = "profile-transactions-v1"
+BASE_READER_CAPABILITIES = frozenset({"hub-profile-v1", "twitch-trigger-catalog-0.4", INVENTORY_CAPABILITY})
+READER_CAPABILITIES = BASE_READER_CAPABILITIES | {TRANSACTION_CAPABILITY}
 SECRET_NAMES = frozenset({
     "twitch-token.dat", "twitch-bot-token.dat",
     "obs/password.dat", "twitch/soundboard-relay-key.dat",
@@ -68,6 +74,8 @@ class ProfileStoreInventory:
         self._lock = RLock()
         self._raw = self.manifest.read_bytes()
         self._document = json.loads(self._raw)
+        if "pending_transaction" in self._document:
+            raise ProfileStartupBlocked("The profile has an unfinished transaction.")
         self._names = set(self._document.get("established_stores", ()))
 
     def contains(self, name: str) -> bool:
@@ -79,8 +87,13 @@ class ProfileStoreInventory:
             raise OSError("Profile inventory changed; restart before writing.")
 
     def _save(self, names: set[str]) -> None:
-        candidate = {**self._document, "established_stores": sorted(names),
-                     "required_reader_capabilities": sorted(READER_CAPABILITIES)}
+        candidate = {
+            **self._document,
+            "established_stores": sorted(names),
+            "required_reader_capabilities": sorted(
+                set(self._document["required_reader_capabilities"]) | BASE_READER_CAPABILITIES
+            ),
+        }
         raw = (json.dumps(candidate, indent=2) + "\n").encode("utf-8")
         atomic_write_bytes(self.manifest, raw, before_replace=self._require_current)
         self._document, self._raw, self._names = candidate, raw, names
@@ -161,7 +174,7 @@ def _payload(path: Path) -> dict:
     return value
 
 
-def _check_manifest(path: Path) -> None:
+def _check_manifest(path: Path) -> dict:
     value = _payload(path)
     if type(value.get("storage_epoch")) is not int or value["storage_epoch"] != STORAGE_EPOCH:
         raise ProfileStartupBlocked("This Hub build does not support the profile's storage epoch.")
@@ -180,6 +193,13 @@ def _check_manifest(path: Path) -> None:
         UUID(value["profile_id"])
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise ProfileStartupBlocked("The profile identity is missing or invalid.") from error
+    if TRANSACTION_CAPABILITY in required:
+        from products.hub.core.profile_transactions import validate_manifest_transaction
+
+        validate_manifest_transaction(value)
+    elif "pending_transaction" in value or "last_profile_transaction" in value:
+        raise ProfileStartupBlocked("Transaction metadata has no required reader capability.")
+    return value
 
 
 def _profile_headers(root: Path) -> dict[str, int]:
@@ -378,7 +398,9 @@ def _check_core_automation(root: Path, documents: dict[str, dict]) -> None:
         raise ProfileStartupBlocked("Twitch trigger definitions and routine links could not be validated.") from error
 
 
-def admit_profile(root: Path, legacy: Path, is_default: bool) -> ProfileStoreInventory:
+def admit_profile(
+    root: Path, legacy: Path, is_default: bool, *, recovery_lock: HubInstanceLock | None = None,
+) -> ProfileStoreInventory:
     """Caller holds the canonical profile mutex throughout preflight and use."""
     entries = _entries(root)
     manifest = root / MANIFEST_FILENAME
@@ -389,7 +411,11 @@ def admit_profile(root: Path, legacy: Path, is_default: bool) -> ProfileStoreInv
             item = entry.lstat()
             if stat.S_ISLNK(item.st_mode) or getattr(item, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ProfileStartupBlocked(f"{entry.name} is a linked entry in the protected profile.")
-        _check_manifest(manifest)
+        document = _check_manifest(manifest)
+        if "pending_transaction" in document:
+            from products.hub.core.profile_transactions import ProfileTransactionCoordinator
+
+            ProfileTransactionCoordinator(root, recovery_lock).recover()
         _check_stores(root)
         _check_private_stores(root)
         inventory = ProfileStoreInventory(root)
@@ -406,7 +432,7 @@ def admit_profile(root: Path, legacy: Path, is_default: bool) -> ProfileStoreInv
     atomic_write_bytes(manifest, json.dumps({
         "profile_id": str(uuid4()),
         "storage_epoch": STORAGE_EPOCH,
-        "required_reader_capabilities": sorted(READER_CAPABILITIES),
+        "required_reader_capabilities": sorted(BASE_READER_CAPABILITIES),
         "established_stores": [],
     }, indent=2).encode("utf-8") + b"\n")
     return ProfileStoreInventory(root)

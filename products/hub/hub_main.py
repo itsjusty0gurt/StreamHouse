@@ -51,9 +51,9 @@ def main(
 
     try:
         try:
-            inventory = admit_profile(resolved_root, legacy, is_default)
+            inventory = admit_profile(resolved_root, legacy, is_default, recovery_lock=ownership)
         except ProfileStartupBlocked as error:
-            notice(f"Writable startup was blocked. The existing data was not changed.\n\n{error}")
+            notice(f"Writable startup was blocked.\n\n{error}")
             return 1
         except (OSError, RuntimeError):
             notice("Writable startup was blocked because Hub could not safely access this profile.")

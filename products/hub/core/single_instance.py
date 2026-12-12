@@ -127,10 +127,15 @@ class HubInstanceLock:
                 )
         self._backend = backend
         self._acquired = False
+        self._owner_thread: int | None = None
 
     @property
     def acquired(self) -> bool:
         return self._acquired
+
+    @property
+    def owned_by_current_thread(self) -> bool:
+        return self._acquired and self._owner_thread == threading.get_ident()
 
     def try_acquire(self) -> bool:
         if self._acquired:
@@ -150,6 +155,7 @@ class HubInstanceLock:
                 self._process_owned.discard(self.identity)
             return False
         self._acquired = True
+        self._owner_thread = threading.get_ident()
         return True
 
     def release(self) -> None:
@@ -159,6 +165,7 @@ class HubInstanceLock:
             self._backend.release()
         finally:
             self._acquired = False
+            self._owner_thread = None
             with self._process_guard:
                 self._process_owned.discard(self.identity)
 

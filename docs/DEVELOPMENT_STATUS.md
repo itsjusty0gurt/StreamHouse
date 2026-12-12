@@ -51,6 +51,34 @@
 
 ## Active development focus
 
+**2026-12-11 — Core Data Integrity Pass 3A implementation checkpoint; not
+final acceptance.** Branch `codex/hub-data-integrity-pass-3` starts at accepted
+Pass 2 `2ee1511e`. [ADR 0004](decisions/0004-durable-profile-transactions.md)
+records the manifest-anchored journal and the
+[3A–3D slice boundaries](architecture/hub-profile-compatibility-proposal.md#pass-3-slices).
+The Core coordinator runs against an exclusively held, unbound profile.
+It stages registered JSON primaries, preserves existing recovery copies, and
+replays only the manifest's pending commit before writable startup. Backup
+refuses a profile with a pending commit. Unanchored journals and completed
+receipts cannot replay over later writes. Pass 2 refuses enrolled profiles
+through the required reader capability.
+
+On disposable profiles, the focused gate passed **159 tests and 14 subtests**
+(exit 0). Subprocess termination at preparation, commit, each target
+publication, and completion exercised exact replay, including another
+interruption during recovery. Tests also covered stale/corrupt evidence,
+unexpected generations, blocked backup, and an injected write failure.
+Compilation and `git diff --check` passed. Focused checkpoint review verified
+that recovery precedes runtime profile binding and that ordinary Backup and
+support diagnostics do not export transaction journals. Anchored evidence is
+retained for replay; unanchored and completed evidence is inert and is not
+pruned in 3A. The retained JSON images can contain private user data (base64
+is not encryption); DPAPI files and preferences are not journaled. Before 3C
+enables runtime writers, define disposal of inactive evidence and its handling
+under user deletion without removing evidence needed for recovery. Pass 3B
+migration, 3C writer adoption, and 3D combined qualification are separate
+gates. Existing profiles and other branches were not modified.
+
 **Core Data Integrity Pass 2 — started 2026-12-11.** Development is on
 `codex/hub-data-integrity-pass-2`, based on untouched, accepted Pass 1
 (`c977c663`). The first slice is a non-mutating, typed JSON inspection API

@@ -1893,6 +1893,17 @@ silently creates replacement data. No inventory can recover disappearance
 that predates its adoption. Crash-atomic cross-store migration, restore and
 transfer are Pass 3.
 
+Pass 3A implements `products/hub/core/profile_transactions.py`. On startup,
+under the profile lock and before binding writable services, Core replays
+only the immutable journal named by the manifest. Its reader capability is
+required before the first write, and its completion receipt prevents leftover
+journals from replaying. Recovery validates the complete staged JSON graph,
+checks unchanged sources and backup generations, and skips already-applied
+images. Archive creation refuses a pending transaction. The first slice
+exposes a cold-profile coordinator only; the legacy import path, paired
+runtime writers, Restore publication, and transfer are not migrated yet.
+See the [independent Pass 3 slices](hub-profile-compatibility-proposal.md#pass-3-slices).
+
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 
 1. `STREAMHOUSE_DATA_DIR` when set (tests/smoke isolation);

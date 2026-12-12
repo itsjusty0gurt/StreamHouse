@@ -250,6 +250,13 @@ credential backup copies. The profile manifest records which optional and
 required stores have been established. Missing recorded stores block writable
 startup rather than being treated as new.
 
+Pass 3A adds a Hub-owned recovery coordinator for cold-profile JSON groups.
+The profile manifest authorizes a checksummed journal and records its
+completion; recovery runs before profile binding. Unanchored or completed
+journals cannot replay. Migration, runtime paired-store writes, Restore
+publication, and transfer do not use the coordinator yet. See the
+[Pass 3 protocol](architecture/hub-profile-compatibility-proposal.md#pass-3a-protocol).
+
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible
 data. Credentials, chat/message history, logs, diagnostics, and AI-owned data
