@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import ntpath
+import os
 import re
 import stat
 from collections.abc import Iterable
@@ -148,6 +149,45 @@ class ProfileTransactionCoordinator:
         if self._read(MANIFEST_FILENAME) != raw:
             raise TransactionBlocked("The profile manifest changed during the transaction.")
 
+    def cleanup(self) -> None:
+        """Remove only owned journal payloads that the manifest cannot replay."""
+        raw, document = self._read_manifest()
+        directory = self._path(JOURNAL_DIRECTORY)
+        if not directory.exists():
+            return
+        active = document.get("pending_transaction", {}).get("id")
+        for marker in directory.glob("*.owner"):
+            transaction = marker.stem
+            if not _id(transaction) or transaction == active:
+                continue
+            relative = f"{JOURNAL_DIRECTORY}/{transaction}"
+            try:
+                value = json.loads(self._read(relative + ".owner") or b"")
+                if (set(value) != {"version", "profile", "id", "sha256"}
+                    or type(value["version"]) is not int or value["version"] != 1
+                    or value["profile"] != document["profile_id"] or value["id"] != transaction
+                    or not _hash(value["sha256"])):
+                    continue
+                journal = self._read(relative + ".json")
+                if journal is not None and fingerprint(journal) != value["sha256"]:
+                    continue
+                # Preparing files can be incomplete. Their exact name and
+                # ownership were recorded before any journal bytes were written.
+                temporary = self._path(relative + ".preparing")
+                try:
+                    if not stat.S_ISREG(temporary.lstat().st_mode):
+                        continue
+                except FileNotFoundError:
+                    pass
+                self._require_manifest(raw)
+                temporary.unlink(missing_ok=True)
+                self._path(relative + ".json").unlink(missing_ok=True)
+                self._path(relative + ".owner").unlink()
+            except (OSError, TypeError, AttributeError, KeyError, ValueError, TransactionBlocked):
+                from shared.streamhouse_runtime.logger import Logger
+
+                Logger.warning("Inactive profile transaction evidence could not be cleaned safely.", source="DATA")
+
     def _generation(self) -> dict[str, str]:
         current = {}
         self._path("counters")
@@ -246,7 +286,16 @@ class ProfileTransactionCoordinator:
                 raise TransactionBlocked("A journal already exists for this transaction identity.")
 
         before_prepare()
-        atomic_write_bytes(journal_path, journal, before_replace=before_prepare)
+        owner = self._path(f"{JOURNAL_DIRECTORY}/{transaction}.owner")
+        atomic_write_bytes(owner, _encode({"version": 1, "profile": document["profile_id"],
+                                           "id": transaction, "sha256": fingerprint(journal)}))
+        preparing = self._path(f"{JOURNAL_DIRECTORY}/{transaction}.preparing")
+        with preparing.open("xb") as output:
+            output.write(journal)
+            output.flush()
+            os.fsync(output.fileno())
+        before_prepare()
+        preparing.rename(journal_path)
 
         def before_commit() -> None:
             self._require_manifest(raw)
@@ -334,5 +383,13 @@ class ProfileTransactionCoordinator:
         _check_stores(self.root)
         completed = {**document, "last_profile_transaction": anchor["id"]}
         del completed["pending_transaction"]
+        # A checkpoint with an older anchored journal may predate markers.
+        # Only the still-live, already verified anchor can confer ownership.
+        owner = self._path(f"{JOURNAL_DIRECTORY}/{anchor['id']}.owner")
+        if not owner.exists():
+            check_generation(final=True)
+            atomic_write_bytes(owner, _encode({"version": 1, "profile": document["profile_id"],
+                                               "id": anchor["id"], "sha256": anchor["sha256"]}))
         atomic_write_bytes(self.manifest, _encode(completed), before_replace=lambda: check_generation(final=True))
+        self.cleanup()
         return True

@@ -259,9 +259,11 @@ publication, and transfer do not use the coordinator yet. See the
 
 Pass 3B's initial migration coordinator activates a verified sibling stage
 without replacing a destination; a separate receipt prevents reimport after
-completion. Automatic startup import stays disabled until complete released
-profile conversion is qualified. See the
-[released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix-partial-qualification).
+completion. Windows startup automatically imports supported legacy default
+profiles into an absent current default before starting services. Cleanup
+preserves active recovery evidence and prunes only verifiably owned inactive
+payloads. See the
+[released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix).
 
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible

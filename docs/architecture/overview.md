@@ -1911,9 +1911,10 @@ Pass 3B adds an internal Windows staging and activation coordinator in
 transaction journal: the target does not yet exist, and a receipt in a
 reserved sibling directory authorizes only a verified candidate. Hub rejects
 that work directory as a writable profile. A completed receipt prevents
-legacy reimport if the target later disappears. The legacy startup admission
-block remains in place until a full, lossless released-profile builder is
-qualified. See the [released input matrix](hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix-partial-qualification).
+legacy reimport if the target later disappears. Windows startup uses the
+builder only for supported legacy default input and an absent destination.
+Owned, inactive recovery payloads are cleaned without deleting the completion
+receipt or unknown evidence. See the [released input matrix](hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix).
 
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 

@@ -139,7 +139,7 @@ class ProfileStoreInventory:
 
 def resolve_profile(explicit: Path | None) -> tuple[Path, Path, bool]:
     local = Path(os.environ.get("LOCALAPPDATA") or Path.home()).expanduser()
-    legacy = (local / DATA_DIRECTORY_NAME).resolve()
+    legacy = local.resolve() / DATA_DIRECTORY_NAME
     override = os.environ.get(DATA_DIRECTORY_ENV)
     selected = explicit if explicit is not None else Path(override) if override else None
     default = local.resolve() / PROFILE_DIRECTORY / "default"
@@ -147,7 +147,8 @@ def resolve_profile(explicit: Path | None) -> tuple[Path, Path, bool]:
     root = root.expanduser().resolve()
     if any(part.casefold().startswith(MIGRATION_WORK_PREFIX) for part in root.parts):
         raise ProfileStartupBlocked("A migration work directory cannot be opened as a writable profile.")
-    if root == legacy or root.is_relative_to(legacy) or legacy.is_relative_to(root):
+    canonical_legacy = legacy.resolve()
+    if root == canonical_legacy or root.is_relative_to(canonical_legacy) or canonical_legacy.is_relative_to(root):
         raise ProfileStartupBlocked("The selected location overlaps the legacy Hub profile.")
     if selected is None and not root.is_relative_to(local.resolve() / PROFILE_DIRECTORY):
         raise ProfileStartupBlocked("The default profile resolves outside its protected location.")
@@ -415,10 +416,14 @@ def admit_profile(
             if stat.S_ISLNK(item.st_mode) or getattr(item, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ProfileStartupBlocked(f"{entry.name} is a linked entry in the protected profile.")
         document = _check_manifest(manifest)
-        if "pending_transaction" in document:
+        if "pending_transaction" in document or recovery_lock is not None:
             from products.hub.core.profile_transactions import ProfileTransactionCoordinator
 
-            ProfileTransactionCoordinator(root, recovery_lock).recover()
+            coordinator = ProfileTransactionCoordinator(root, recovery_lock)
+            if "pending_transaction" in document:
+                coordinator.recover()
+            elif (root / ".profile-transactions").exists():
+                coordinator.cleanup()
         _check_stores(root)
         _check_private_stores(root)
         inventory = ProfileStoreInventory(root)
@@ -429,8 +434,8 @@ def admit_profile(
         return inventory
     if entries or (is_default and _entries(legacy)):
         raise ProfileStartupBlocked(
-            "Existing Hub data needs a staged upgrade. Automatic migration is not enabled in this build. "
-            "Keep the existing profile intact and use an empty disposable profile for testing."
+            "Existing Hub data needs a staged upgrade. Automatic import requires the supported "
+            "legacy default and an absent destination. The existing files were preserved."
         )
     atomic_write_bytes(manifest, json.dumps({
         "profile_id": str(uuid4()),

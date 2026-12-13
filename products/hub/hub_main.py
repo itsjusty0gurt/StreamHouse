@@ -6,6 +6,7 @@ from pathlib import Path
 
 from products.hub.core.diagnostics import DiagnosticsService
 from products.hub.core.profile_compatibility import ProfileStartupBlocked, admit_profile, resolve_profile
+from products.hub.core.profile_migration import ProfileMigration
 from products.hub.core.single_instance import HubInstanceLock, InstanceLockError
 from products.hub.version import HUB_VERSION
 from shared.streamhouse_runtime.logger import Logger
@@ -51,11 +52,13 @@ def main(
 
     try:
         try:
+            if is_default:
+                ProfileMigration(ownership).consider_default_import(legacy)
             inventory = admit_profile(resolved_root, legacy, is_default, recovery_lock=ownership)
         except ProfileStartupBlocked as error:
             notice(f"Writable startup was blocked.\n\n{error}")
             return 1
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError):
             notice("Writable startup was blocked because Hub could not safely access this profile.")
             return 1
 

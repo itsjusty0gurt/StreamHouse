@@ -64,14 +64,15 @@ from products.hub.core.single_instance import HubInstanceLock
 root, boundary = Path(sys.argv[1]), sys.argv[2]
 write = t.atomic_write_bytes
 unlink = Path.unlink
+rename = Path.rename
 
 def interrupt_write(path, data, **options):
     write(path, data, **options)
     phase = path.relative_to(root).as_posix()
     if phase == "profile.json":
         phase = "committed" if "pending_transaction" in json.loads(data) else "completed"
-    elif phase.startswith(t.JOURNAL_DIRECTORY + "/"):
-        phase = "prepared"
+    elif phase.endswith(".owner"):
+        phase = "owned"
     if phase == boundary:
         os._exit(71)
 
@@ -79,9 +80,18 @@ def interrupt_unlink(path, *args, **kwargs):
     unlink(path, *args, **kwargs)
     if path == root / "automation/quick_actions.json" and boundary == "deleted":
         os._exit(71)
+    if path.parent.name == t.JOURNAL_DIRECTORY and path.suffix == ".json" and boundary == "pruned":
+        os._exit(71)
+
+def interrupt_rename(path, target):
+    result = rename(path, target)
+    if path.suffix == ".preparing" and boundary == "prepared":
+        os._exit(71)
+    return result
 
 t.atomic_write_bytes = interrupt_write
 Path.unlink = interrupt_unlink
+Path.rename = interrupt_rename
 with HubInstanceLock(root) as lock:
     coordinator = t.ProfileTransactionCoordinator(root, lock)
     if "pending_transaction" in json.loads((root / "profile.json").read_bytes()):
@@ -102,6 +112,21 @@ def _interrupt(root: Path, boundary: str) -> None:
         cwd=Path(__file__).resolve().parents[3], capture_output=True, text=True, timeout=30,
     )
     assert child.returncode == 71, child.stderr
+
+
+@pytest.mark.parametrize("boundary", ["owned", "prepared", "completed", "pruned"])
+def test_restart_prunes_only_receipted_inactive_journal_payloads(profile, boundary):
+    _interrupt(profile, boundary)
+    evidence = profile / transactions.JOURNAL_DIRECTORY
+    unrelated = evidence / "unowned.json"
+    unrelated.write_bytes(b"unowned evidence")
+    before = (profile / SETTINGS).read_bytes()
+    with HubInstanceLock(profile) as lock:
+        coordinator = transactions.ProfileTransactionCoordinator(profile, lock)
+        coordinator.cleanup()
+        coordinator.cleanup()
+    assert {entry.name for entry in evidence.iterdir()} == {"unowned.json"}
+    assert (profile / SETTINGS).read_bytes() == before
 
 
 @pytest.mark.parametrize("boundary", [

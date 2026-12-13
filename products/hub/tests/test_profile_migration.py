@@ -216,6 +216,38 @@ def test_work_directory_is_never_accepted_as_the_source(profiles):
     assert not destination.exists()
 
 
+def test_interrupted_cleanup_resumes_without_touching_unowned_stages(profiles, monkeypatch):
+    source, destination, migration = profiles
+    from products.hub.core import profile_migration
+
+    def fail_before_receipt(_):
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "_write_receipt", fail_before_receipt)
+        with pytest.raises(InterruptedError):
+            migration.run(source, build)
+    owner, = migration.work.glob("*.owner")
+    abandoned = migration.work / owner.stem
+    unowned = migration.work / "unknown-recovery-evidence"
+    unowned.mkdir()
+    (unowned / "do-not-erase").write_bytes(b"unknown")
+
+    def interrupt_cleanup(path):
+        assert path == abandoned
+        (path / "asset").unlink()
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(profile_migration.shutil, "rmtree", interrupt_cleanup)
+        migration._cleanup_stages()
+    assert owner.is_file() and abandoned.is_dir()
+    migration.run(source, build)
+    assert not owner.exists() and not abandoned.exists()
+    assert (unowned / "do-not-erase").read_bytes() == b"unknown"
+    assert (destination / "asset").read_bytes() == b"source fixture"
+
+
 @pytest.mark.parametrize("published", [False, True])
 def test_process_exit_releases_locks_and_recovers_exact_candidate(tmp_path, published):
     source, destination = tmp_path / "legacy", tmp_path / "current"
@@ -261,7 +293,7 @@ def test_serializers_from_actual_released_packages(tmp_path, version, chatter_ve
     if not artifact_root:
         pytest.skip("Set STREAMHOUSE_RELEASED_ALPHA_EXES to verified extracted release artifacts")
     exe = Path(artifact_root) / version / "StreamhouseHub.exe"
-    source = tmp_path / "alpha"
+    source = tmp_path / "Streamhouse"
     destination = tmp_path / "current"
     # Execute only bundled owners. Use a random native QSettings namespace, never
     # the distribution's regular preference key, OAuth, or normal data root.
@@ -315,7 +347,7 @@ from products.hub.automation.core_triggers import CoreTriggerStore
 from products.hub.automation.custom_variables import CustomVariableStore
 from products.hub.automation.queues import AutomationQueueStore
 from products.hub.automation.routines import RoutineStore
-from products.hub.core.backup import BackupManager
+from products.hub.core.backup import BackupManager, BackupPreset
 from products.hub.core.secret_store import SecretStore
 from products.hub.core.window_state import WindowStateStore
 from products.hub.counters.models import CounterDefinition
@@ -379,7 +411,7 @@ else:
     groups.assign_member(group.group_id, '12345')
 history.dirty = True
 history.save()
-BackupManager(root).create()
+BackupManager(root).create(preset=BackupPreset.EVERYTHING_ELIGIBLE)
 """, str(exe), native_name], env={**os.environ, "STREAMHOUSE_DATA_DIR": str(source)}, timeout=25, check=True)
     originals = {path.relative_to(source).as_posix(): path.read_bytes()
                  for path in source.rglob("*") if path.is_file()}
@@ -431,10 +463,54 @@ BackupManager(root).create()
     assert protected == {"twitch-token.dat", "twitch-bot-token.dat", "obs/password.dat", "twitch/soundboard-relay-key.dat"}
     for path in protected:
         assert (destination / path).read_bytes() == originals[path]
-    # Until the released archive format is qualified for Restore, preserve old
-    # archive bytes at the legacy root, not in current automatic retention.
-    assert any(path.startswith("backups/") and path.endswith(".streamhousebackup") for path in originals)
+    from products.hub.core.backup import BackupManager
+
+    historical, = (path for path in originals if path.startswith("backups/") and path.endswith(".streamhousebackup"))
+    restore_root = destination.parent / "restored"
+    restore_root.mkdir()
+    report = BackupManager(restore_root).restore(source / historical, create_safety=False)
+    assert "routines" in report.restored_components
+    restored_core = json.loads((restore_root / trigger_file).read_bytes())
+    assert restored_core == converted
+    if chatter_version == 8:
+        restored_groups = UserGroupStore(restore_root / "memory/user_groups.json")
+        restored_groups.load()
+        assert UserGroupService(restored_groups).is_member("12345", SYSTEM_REGULAR_SUPPRESSION_ID)
+    assert not any((restore_root / path).exists() for path in protected)
     assert not (destination / "backups").exists()
     assert (destination.parent / "fixture-audio.wav").read_bytes() == b"fixture"
+    packaged = os.environ.get("STREAMHOUSE_PACKAGED_MIGRATION_DRIVER")
+    if packaged:
+        _check_packaged_first_launch(packaged, source, originals, native_name, exe.parent.name)
     assert {path.relative_to(source).as_posix(): path.read_bytes()
             for path in source.rglob("*") if path.is_file()} == originals
+
+
+def _check_packaged_first_launch(exe, source, originals, namespace, version):
+    from products.hub.core.profile_compatibility import PROFILE_DIRECTORY
+
+    root = source.parent / PROFILE_DIRECTORY / "default"
+    (source.parent / ".disposable-profile-fixture").touch()
+
+    def launch(operation="normal"):
+        return subprocess.run([exe, operation, str(source.parent), namespace], capture_output=True, text=True, timeout=40)
+
+    if version in {"0.1.0", "0.2.0"}:
+        operation = "pending" if version == "0.1.0" else "activated"
+        stopped = launch(operation)
+        assert stopped.returncode == 73, stopped.stdout + stopped.stderr
+        assert root.exists() == (operation == "activated")
+    started = launch()
+    assert started.returncode == 0, started.stdout + started.stderr
+    manifest = (root / "profile.json").read_bytes()
+    for name, expected in originals.items():
+        if name.endswith(".dat") or name in {"automation/routines.json", "twitch/event_triggers.json"}:
+            assert (root / name).read_bytes() == expected
+    repeated = launch()
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert (root / "profile.json").read_bytes() == manifest
+    root.rename(root.with_name("removed-fixture"))
+    missing = launch()
+    assert missing.returncode == 1, missing.stdout + missing.stderr
+    assert "will not reimport" in missing.stdout
+    assert not root.exists()

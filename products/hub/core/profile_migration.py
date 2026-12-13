@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 from collections.abc import Callable
 from hashlib import file_digest
@@ -107,27 +108,16 @@ def stage_released_credentials(source: Path, stage: Path) -> None:
     _check_private_stores(stage)
 
 
-def stage_released_chatter(source: Path, stage: Path) -> None:
-    """Project v8 manual designations without rewriting the original history."""
-    from products.hub.twitch.chatter_history import ChatterHistoryStore
-    from products.hub.twitch.user_groups import UserGroupService, UserGroupStore
-
-    relative = "memory/twitch_chatters.json"
-    payload = _payload(source / relative)
+def convert_released_chatter(payload: dict, history) -> tuple[dict, dict[str, str]]:
+    """Project released v8 records into the current schema and group assignments."""
     if type(payload.get("version")) is not int:
         raise ProfileStartupBlocked("Legacy chatter history has an invalid format.")
-    history = ChatterHistoryStore(stage / relative)
     records, _, _, version = history._parse_payload(payload)
     if version == history.VERSION:
-        atomic_write_bytes(stage / relative, (source / relative).read_bytes())
-        return
+        return payload, {}
     if set(payload) != {"version", "chatters"}:
         raise ProfileStartupBlocked("Legacy chatter history has unrecognized fields.")
-    group_store = UserGroupStore(stage / "memory/user_groups.json")
-    group_store.load()
-    groups = UserGroupService(group_store)
-    manual = {}
-    converted = {}
+    manual, converted = {}, {}
     for user_id, record in payload["chatters"].items():
         if user_id not in records or user_id != record.get("user_id"):
             raise ProfileStartupBlocked("Legacy chatter history contains inconsistent user IDs.")
@@ -137,9 +127,27 @@ def stage_released_chatter(source: Path, stage: Path) -> None:
         if group:
             manual[user_id] = group
         converted[user_id] = {key: value for key, value in record.items() if key != "manual_group"}
+    return {"version": history.VERSION, "chatters": converted}, manual
+
+
+def stage_released_chatter(source: Path, stage: Path) -> None:
+    """Project v8 manual designations without rewriting the original history."""
+    from products.hub.twitch.chatter_history import ChatterHistoryStore
+    from products.hub.twitch.user_groups import UserGroupService, UserGroupStore
+
+    relative = "memory/twitch_chatters.json"
+    payload = _payload(source / relative)
+    history = ChatterHistoryStore(stage / relative)
+    converted, manual = convert_released_chatter(payload, history)
+    if payload["version"] == history.VERSION:
+        atomic_write_bytes(stage / relative, (source / relative).read_bytes())
+        return
+    group_store = UserGroupStore(stage / "memory/user_groups.json")
+    group_store.load()
+    groups = UserGroupService(group_store)
     groups.apply_released_assignments(manual)
     group_store.save()
-    atomic_write_bytes(stage / relative, json.dumps({"version": history.VERSION, "chatters": converted}).encode("utf-8"))
+    atomic_write_bytes(stage / relative, json.dumps(converted).encode("utf-8"))
 
 
 def stage_released_profile(source: Path, stage: Path, *, read_native_preferences) -> None:
@@ -236,8 +244,59 @@ class ProfileMigration:
             raise ProfileStartupBlocked("The migration receipt is invalid. Recovery evidence was preserved.") from None
         return value
 
+    def consider_default_import(self, legacy: Path, *, read_native_preferences=None) -> None:
+        """Resume before admission, or select an absent default destination once."""
+        self._require_ownership()
+        if _entry(self.work) is not None:
+            previous = self._read_receipt()
+            if previous is not None:
+                self._complete(previous)
+                self._cleanup_stages()
+                return
+            self._cleanup_stages()
+        if os.name != "nt" or _entry(self.root) is not None:
+            return
+        if _entry(legacy) is None or not any(legacy.iterdir()):
+            return
+        if read_native_preferences is None:
+            from PySide6.QtCore import QSettings
+            from shared.streamhouse_runtime.qt_settings import HUB_APPLICATION_NAME, ORGANIZATION_NAME
+
+            def read_native_preferences():
+                return QSettings(ORGANIZATION_NAME, HUB_APPLICATION_NAME)
+
+        self.run(legacy, lambda old, stage: stage_released_profile(
+            old, stage, read_native_preferences=read_native_preferences,
+        ))
+
     def _write_receipt(self, value: dict) -> None:
         atomic_write_bytes(self.receipt, (json.dumps(value, sort_keys=True) + "\n").encode("utf-8"))
+
+    def _stage_marker(self, stage_id: str) -> bytes:
+        return f"streamhouse-migration-stage-v1 {self.ownership.identity} {stage_id}\n".encode("ascii")
+
+    def _cleanup_stages(self) -> None:
+        """Only a positively owned, unanchored stage can be removed."""
+        self._require_ownership()
+        receipt = self._read_receipt()
+        pending = receipt["stage"] if receipt and receipt["state"] == "pending" else None
+        for marker in self.work.glob("*.owner"):
+            stage_id = marker.stem
+            if not re.fullmatch(r"[0-9a-f]{32}", stage_id) or stage_id == pending:
+                continue
+            try:
+                entry = _entry(marker)
+                if entry is None or not stat.S_ISREG(entry.st_mode) or marker.read_bytes() != self._stage_marker(stage_id):
+                    continue
+                stage = self.work / stage_id
+                if _entry(stage) is not None:
+                    _generation(stage)  # Reject links and special files before deleting any entries.
+                    shutil.rmtree(stage)
+                marker.unlink()
+            except (OSError, ProfileStartupBlocked):
+                from shared.streamhouse_runtime.logger import Logger
+
+                Logger.warning("Inactive profile migration evidence could not be cleaned safely.", source="DATA")
 
     def _verify_destination(self, path: Path, value: dict) -> None:
         directory = _entry(path)
@@ -282,7 +341,9 @@ class ProfileMigration:
             previous = self._read_receipt()
             if previous is not None:
                 self._complete(previous)
+                self._cleanup_stages()
                 return
+            self._cleanup_stages()
         if _entry(self.root) is not None:
             raise ProfileStartupBlocked("Migration needs an absent destination; it will not replace an existing path.")
         source = source.absolute()
@@ -295,6 +356,7 @@ class ProfileMigration:
                 initial = _generation(source)
                 self.work.mkdir(parents=True, exist_ok=True)
                 stage = self.work / uuid4().hex
+                atomic_write_bytes(stage.with_suffix(".owner"), self._stage_marker(stage.name))
                 stage.mkdir()
                 build(source, stage)
                 files = _generation(stage)
@@ -309,5 +371,6 @@ class ProfileMigration:
                             "stage": stage.name, "files": files}
                 self._write_receipt(decision)
                 self._complete(decision)
+                self._cleanup_stages()
         except InstanceLockError:
             raise ProfileStartupBlocked("Close the legacy Hub before migrating its profile.") from None

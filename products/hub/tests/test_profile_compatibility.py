@@ -34,7 +34,8 @@ def test_legacy_default_blocks_before_profile_or_diagnostics_are_created(roots):
     notices = []
     assert main(diagnostics_factory=lambda _: pytest.fail("diagnostics must not start"),
                 notice=notices.append) == 1
-    assert "staged upgrade" in notices[0]
+    expected = "unrecognized data" if os.name == "nt" else "staged upgrade"
+    assert expected in notices[0]
     assert not root.exists()
     assert _snapshot(legacy) == before
     assert resolve_profile(root)[2]
@@ -55,6 +56,37 @@ def test_fresh_root_admission_and_profile_preferences_are_process_local(roots):
     admit_profile(root, legacy, is_default)
     assert (root / MANIFEST_FILENAME).read_bytes() == marker
     assert not legacy.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Automatic Alpha migration is Windows-only")
+def test_default_startup_automatically_activates_a_qualified_alpha_profile(roots, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QSettings
+    from products.hub.core.profile_migration import ProfileMigration
+
+    root, legacy, _ = roots
+    source = legacy / "automation/core_triggers.json"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'{"version":2,"triggers":[]}')
+    start = ProfileMigration.consider_default_import
+
+    def isolated_preferences(self, legacy_root):
+        start(self, legacy_root, read_native_preferences=lambda: QSettings(
+            str(tmp_path / "legacy-native-fixture.ini"), QSettings.Format.IniFormat,
+        ))
+
+    monkeypatch.setattr(ProfileMigration, "consider_default_import", isolated_preferences)
+    monkeypatch.setattr("products.hub.hub_main.Logger.setup", lambda **_: None)
+    monkeypatch.setattr("products.hub.hub_main.Logger.info", lambda *_, **__: None)
+    def diagnostics(path):
+        assert path == root
+        assert json.loads((root / "automation/core_triggers.json").read_bytes())["version"] == 3
+        return SimpleNamespace(
+            session_id="test", logs_directory=root / "logs", NORMAL_LOG_RETENTION=1,
+            install_exception_hooks=lambda: None, checkpoint=lambda _: None,
+        )
+    assert main(diagnostics_factory=diagnostics, runner=lambda _: None, notice=pytest.fail) == 0
+    assert source.read_bytes() == b'{"version":2,"triggers":[]}'
 
 
 def test_explicit_unmarked_data_is_not_adopted(roots, tmp_path):

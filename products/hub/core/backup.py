@@ -1106,6 +1106,26 @@ class BackupManager:
                 writes[self.project_root / relative] = self._encode(
                     payloads[component]
                 )
+        users = payloads.get(BackupComponent.USERS)
+        if BackupComponent.USERS in selected and isinstance(users, dict) and users.get("version") == 8:
+            from products.hub.core.profile_migration import ProfileStartupBlocked, convert_released_chatter
+            from products.hub.twitch.user_groups import UserGroupService
+
+            users_path = self.project_root / direct[BackupComponent.USERS]
+            try:
+                converted, assignments = convert_released_chatter(users, ChatterHistoryStore(users_path))
+            except (ProfileStartupBlocked, ValueError, TypeError, KeyError, OverflowError) as error:
+                raise BackupError("The historical Users component could not be safely converted.") from error
+            writes[users_path] = self._encode(converted)
+            if assignments:
+                group_path = self.project_root / direct[BackupComponent.USER_GROUPS]
+                groups = UserGroupStore(group_path)
+                if BackupComponent.USER_GROUPS in selected:
+                    groups.groups, groups.memberships = groups._parse_payload(payloads[BackupComponent.USER_GROUPS])
+                else:
+                    groups.load()
+                UserGroupService(groups).apply_released_assignments(assignments)
+                writes[group_path] = self._encode(groups.to_payload())
         return writes, deletes
 
     def _apply_routine_restore(
@@ -1166,6 +1186,13 @@ class BackupManager:
         }
         for name, store in payload.get("triggers", {}).items():
             if name in trigger_paths:
+                if name == "core" and store.get("version") == CoreTriggerStore.LEGACY_VERSION:
+                    from products.hub.core.profile_migration import ProfileStartupBlocked, convert_released_core_triggers
+
+                    try:
+                        store = convert_released_core_triggers(store)
+                    except ProfileStartupBlocked as error:
+                        raise BackupError("The historical Core trigger component could not be safely converted.") from error
                 target = self.project_root / trigger_paths[name]
                 if scope == "commands":
                     current = self._read_path_json(

@@ -140,12 +140,13 @@ overwrite the maintainer's repairs during implementation or upgrade testing.
 | **3C — Paired stores, Restore, and transfer** | Route paired-store work through Core, preserve the dependency graph and recovery copies, and use restart-to-apply for Restore. Keep same-identity DPAPI data protected; portable archives exclude secrets. | Selected restore/transfer and paired-store crash tests; no old permissions, unrelated writes, or credential resurrection. |
 | **3D — Combined qualification** | Run the combined fault matrix, uninterrupted full regression, and isolated package checks without using production profiles. | Installer and portable scenarios, released binary boundaries, archive retention, and Windows storage durability qualification. |
 
-### Pass 3B released input matrix (partial qualification)
+### Pass 3B released input matrix
 
 The four Windows installers published on the [Hub Releases page](https://github.com/itsjusty0gurt/StreamHouse/releases)
 were verified against the published SHA-256 digests. The actual embedded Hub
-executables were extracted without installing; their bundled serializers were
-run in disposable subprocesses, without invoking old startup or native settings.
+executables were extracted without installing. Their bundled serializers and
+backup writers ran in disposable subprocesses using isolated native settings;
+the legacy GUI and provider clients were never started.
 
 | Shipped Alpha | Core/Automation evidence | Chatter history and group boundary | Additional published owners |
 | --- | --- | --- | --- |
@@ -170,7 +171,7 @@ replay. A completed receipt checks identity rather than comparing later
 legitimate edits. A missing completed destination blocks reimport. This
 protects against process interruption, not independently qualified power loss.
 
-**Automatic startup migration is not enabled yet.** In 0.1 Chatters, an
+In 0.1 Chatters, an
 explicit `Viewers` assignment prevented automatic placement in `Regulars`
 but did not override bot detection or live moderator, VIP and subscriber
 precedence. Omitting Regulars membership once does not retain that decision:
@@ -187,9 +188,30 @@ role, and checks the native settings projection with a fresh read. Tagged
 Alpha code identifies audio as a user-selected file and Soundboard web assets
 as shipped resources, not profile-managed copies; fixture audio stays at its
 original path. Unknown on-disk data still blocks rather than being discarded.
-Production startup wiring, native-source ownership across simultaneous legacy
-launches, old-archive Restore qualification, and cleanup implementation are
-not part of this checkpoint.
+On Windows, automatic startup migration runs before diagnostics or writable
+services, under both the destination lock and the published legacy default
+lock during preparation. It only imports the recognized legacy default into
+an absent destination. The frozen first-launch qualification exercised the actual
+startup path with a disposable settings namespace and stopped before UI or
+provider activation. It covered all four released inputs, interruption on
+both sides of directory publication, and safe refusal when a completed
+destination goes missing. Unsupported or ambiguous sources remain untouched.
+
+Historical archives from all four released writers restore through the
+existing Backup path. Checksums are checked before legacy payloads are
+converted; v2 Core triggers and v8 chatter assignments become current data.
+No portable archive restores DPAPI credentials. Existing Restore remains
+unchanged in its publication guarantees; transactional Restore is Pass 3C.
+
+To repeat the frozen gate, build `products/hub/tests/profile_migration_packaged_entry.py`
+with PyInstaller `--onedir --console --paths .`, directing `--distpath`,
+`--workpath` and `--specpath` into a disposable directory. Set
+`STREAMHOUSE_PACKAGED_MIGRATION_DRIVER` to that executable and
+`STREAMHOUSE_RELEASED_ALPHA_EXES` to the verified release-executable fixture
+root (`<version>/StreamhouseHub.exe`). Run `test_profile_migration.py` through
+the repository test runner. The driver requires an explicit disposable root
+marker and synthetic Windows settings namespace; it is not a development or
+release build of Hub.
 
 ### Recovery evidence retention and cleanup contract
 
@@ -218,8 +240,11 @@ not part of this checkpoint.
   connecting ordinary runtime writers, test interruption during cleanup and
   ensure privacy deletion cannot leave replayable or unnecessary private copies.
 
-This is the cleanup contract, not a claim that the current checkpoint
-automatically prunes existing journals or stages.
+Migration publishes an ownership marker before stage creation. Transaction
+writers publish one before writing a named preparation file. Cleanup removes
+the marker last so a partial cleanup can resume. Existing unmarked and
+unverifiable evidence is retained; a verified pending 3A journal can receive
+an ownership marker only while its anchor still authorizes it.
 
 ### Pass 3A protocol
 
