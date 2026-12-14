@@ -163,6 +163,21 @@ class ChannelInformationStore:
         with self._lock:
             return deepcopy(self.information)
 
+    def reserve_save(self, information: ChannelInformation, *, related_writes=(), apply_now: bool = False) -> bool:
+        from products.hub.core.profile_transactions import reserve_guarded_json_changes
+
+        with self._lock:
+            candidate = ChannelInformation.from_dict(asdict(information))
+            return reserve_guarded_json_changes((
+                *related_writes,
+                (self._storage, {"version": self.VERSION, **asdict(candidate)}, None),
+            ), apply_now=apply_now)
+
+    def adopt_loaded(self, source: ChannelInformationStore) -> None:
+        with self._lock:
+            self._storage.adopt_loaded_permission(source._storage)
+            self.information = source.snapshot()
+
     def field_value(self, field_id: str) -> str:
         clean = str(field_id).strip().casefold()
         with self._lock:

@@ -201,6 +201,9 @@ class ObsModule:
         if self.config_store is None:
             raise RuntimeError("OBS configuration is unavailable.")
         self.config_store.save(config, password)
+        self.apply_saved_connection(config, password)
+
+    def apply_saved_connection(self, config: ObsConnectionConfig, password: str) -> None:
         self._config = config
         self._password = password
         self.service.configure(
@@ -214,7 +217,8 @@ class ObsModule:
     def _create_page(self, parent: object) -> object:
         from products.hub.modules.bundled.obs.page import ObsModulePage
 
-        return ObsModulePage(self, parent)  # type: ignore[arg-type]
+        publication = self._context.profile_publication if self._context is not None else None
+        return ObsModulePage(self, parent, publication=publication)  # type: ignore[arg-type]
 
     def _state_changed(self, state: object, _detail: str) -> None:
         context = self._context

@@ -51,6 +51,56 @@
 
 ## Active development focus
 
+**2026-12-13 — Core Data Integrity Pass 3C — transactional publication.**
+The implementation connects the paired OBS and relay configuration/DPAPI
+edits, provider definition/routine links (including Twitch First Message state),
+managed command and Channel Information edits, queue deletion/reassignment,
+and Counter creation/deletion to a Core publication worker. Standalone
+fixtures can still exercise unbound stores. Live editors adopt matching
+validated snapshots and write permissions on Qt before accepting another edit;
+a stale editor or plan cannot overwrite newer bytes. Counter retirement
+preserves both validated value generations before removing active files and
+applies viewer erasure to the retained records.
+
+Ordinary window close is deferred without waiting on the GUI thread. The
+application also drains publication workers if the Qt loop exits directly,
+before it releases the canonical profile lock. The Qt close test reproduced a
+related stall when a First Message save tried to take the gate from a Twitch
+callback; the store now defers that save, retains newer in-memory observations
+when it adopts a published cache, and flushes after the worker. A protected
+pair test also caught the old credential permit reporting a legitimate clear
+as a missing file. The successful publisher now loads the authorized retired
+generation with a fresh permit. No credentials are included in portable data.
+
+Viewer Merge was the confirmed remaining paired writer. It now anchors
+history and group memberships together using ADR 0004. The UI adopts both
+permissions and merges the still-live records once instead of replacing the
+cache with a worker snapshot. This retains concurrent source, target, and
+unrelated observations. A snapshot requested before the handoff can still
+contribute presence without recreating the removed row or transferring a
+source account's Twitch roles. This does not create permanent Twitch identity
+aliases. Observations made after capture retain their normal in-memory save
+lifecycle; an abrupt process exit can still lose observations not yet saved.
+
+The bounded review covered provider/routine links, managed Channel Information
+commands, queue reassignment, Counter index/values, and OBS and relay protected
+pairs. The old viewer-group schema migration runs on an isolated staging
+profile. Privacy erasure spans activity, backup copies, and runtime/optional
+services; it is not represented as a reversible paired publication and its
+existing storage contract is unchanged.
+
+The previous live Restore/hot-reload path was removed. Restore now closes Hub,
+creates a safety backup and queues the journal after shutdown writes drain, and
+applies it when Hub is next opened. Transactional routine transfer stages the
+new group, routine, and provider links together. Both UI entry points are enabled.
+
+Pass 3C focused acceptance: 363 persistence tests and 60 subtests; 32
+MainWindow checks with loopback access; and 18 post-cutover Viewer Merge,
+Restore, transfer, and cache checks passed. The restricted MainWindow run
+denied the local Twitch simulator connection (`WinError 10013`); the same
+selection passed with loopback access, without changing the tests. No full
+regression, packaged acceptance, merge, or Pass 3D work was performed.
+
 **2026-12-12 — Core Data Integrity Pass 3B.** Pass 3A was pushed as implementation checkpoint
 `a6191416`, not final acceptance. All four public Alpha installers were
 matched to their published SHA-256 digests and the actual embedded store

@@ -395,6 +395,10 @@ class BackupManager:
             MANIFEST_FILENAME, ProfileStartupBlocked, _check_manifest, _check_private_stores, _check_stores,
             profile_store_generation,
         )
+        from shared.streamhouse_runtime.json_store import paired_publication_in_progress
+
+        if paired_publication_in_progress():
+            raise BackupError(f"{operation} cannot read a profile during a paired store write.")
 
         # Current writable Hub profiles are always marked. Explicit backup
         # tools for unmarked inputs are not given a new migration policy here.
@@ -472,8 +476,17 @@ class BackupManager:
         *,
         create_safety: bool = True,
         active_stream_id: str = "",
+        stage_for_restart: bool = False,
     ) -> RestoreReport:
-        self._check_marked_profile_sources("Restore")
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        owner = bound_inventory_for(self.project_root)
+        if owner is not None and not stage_for_restart:
+            raise BackupError("An active Hub profile can only be restored on restart.")
+        generation = self._check_marked_profile_sources("Restore", capture_generation=True)
+        if stage_for_restart:
+            if generation is None or owner is None:
+                raise BackupError("Restore requires the active, exclusively owned Hub profile.")
         archive = Path(archive)
         manifest, payloads = self._read_archive(archive)
         available = {BackupComponent(name) for name in manifest["components"]}
@@ -504,10 +517,26 @@ class BackupManager:
                 ) from error
         else:
             safety = Path()
-        self._commit_transaction(writes, deletes)
+        if owner is not None:
+            from products.hub.core.profile_compatibility import ProfileStartupBlocked
+            from products.hub.core.profile_transactions import StoreChange
+
+            root = self.project_root.resolve()
+            expected = dict(generation)
+            changes = []
+            for path in sorted(set(writes) | deletes):
+                relative = path.absolute().relative_to(root).as_posix()
+                changes.append(StoreChange(relative, expected.get(relative), writes.get(path)))
+            try:
+                pending = owner.authorize_restart_transaction(changes, generation)
+            except (OSError, ProfileStartupBlocked, ValueError) as error:
+                raise BackupError(f"Restore could not be reserved. No store was replaced. {error}") from error
+        else:
+            self._commit_transaction(writes, deletes)
+            pending = False
         self._log_unresolved_dependencies(
             {component: payloads[component] for component in selected},
-            action="restored",
+            action="queued for restore" if pending else "restored",
         )
         return RestoreReport(
             archive,
@@ -515,13 +544,16 @@ class BackupManager:
                 item.value for item in sorted(selected, key=lambda item: item.value)
             ),
             safety,
+            restart_required=pending if stage_for_restart else True,
         )
 
     def scrub_viewer(self, user_id: str) -> int:
         clean_id = user_id.strip()
         if not clean_id:
             return 0
-        changed = 0
+        from products.hub.core.profile_transactions import scrub_counter_recovery
+
+        changed = scrub_counter_recovery(self.project_root.resolve(), clean_id)
         directories = (
             self.manual_directory,
             self.automatic_directory,
@@ -576,6 +608,17 @@ class BackupManager:
     def _snapshot(
         self, components: frozenset[BackupComponent]
     ) -> dict[BackupComponent, Any]:
+        from shared.streamhouse_runtime.json_store import guarded_publication
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        with guarded_publication():
+            if (owner := bound_inventory_for(self.project_root)) is not None:
+                owner.verify_reader()
+            return self._capture_snapshot(components)
+
+    def _capture_snapshot(
+        self, components: frozenset[BackupComponent]
+    ) -> dict[BackupComponent, Any]:
         payloads: dict[BackupComponent, Any] = {}
         if BackupComponent.ROUTINES in components:
             payloads[BackupComponent.ROUTINES] = self._routine_snapshot()
@@ -627,7 +670,10 @@ class BackupManager:
         if BackupComponent.HUB_SETTINGS in components:
             payloads[BackupComponent.HUB_SETTINGS] = self._safe_settings_snapshot()
         if BackupComponent.OBS_CONFIGURATION in components:
-            payloads[BackupComponent.OBS_CONFIGURATION] = self._safe_obs_snapshot()
+            from shared.streamhouse_runtime.json_store import guarded_publication
+
+            with guarded_publication():
+                payloads[BackupComponent.OBS_CONFIGURATION] = self._safe_obs_snapshot()
         return payloads
 
     def _routine_snapshot(

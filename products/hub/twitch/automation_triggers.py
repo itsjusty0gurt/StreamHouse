@@ -416,6 +416,8 @@ class TwitchEventTriggerStore:
             self.DEFAULT_RAID_SUPPRESSION_MINUTES
         )
         self._first_message_seen: dict[str, set[str]] = {}
+        self.defer_first_message_save: Callable[[], bool] = lambda: False
+        self._first_message_save_pending = False
         self._stream_key = ""
         self._offline_since: datetime | None = None
         self._raid_suppression_until: datetime | None = None
@@ -444,6 +446,25 @@ class TwitchEventTriggerStore:
             self.triggers = []
             raise
         return list(loaded)
+
+    def adopt_loaded_first_message(self, source: TwitchEventTriggerStore) -> None:
+        self._first_message_storage.adopt_loaded_permission(source._first_message_storage)
+        self.first_message_raid_suppression_enabled = source.first_message_raid_suppression_enabled
+        self.first_message_raid_suppression_minutes = source.first_message_raid_suppression_minutes
+        if self._first_message_save_pending:
+            # Runtime observations collected while the worker published are newer
+            # than its snapshot. Keep them, except for triggers just removed.
+            self._first_message_seen = {trigger_id: seen for trigger_id, seen in self._first_message_seen.items()
+                                        if (trigger := self.get(trigger_id)) is not None
+                                        and trigger.event_type == "channel.chat.first_message"}
+            if not self.first_message_raid_suppression_enabled:
+                self._clear_raid_suppression()
+            return
+        self._first_message_seen = source._first_message_seen
+        self._stream_key = source._stream_key
+        self._offline_since = source._offline_since
+        self._raid_suppression_until = source._raid_suppression_until
+        self._raid_suppression_deadline = source._raid_suppression_deadline
 
     def _parse_payload(
         self, payload: object, *, check_links: bool = True,
@@ -1215,6 +1236,10 @@ class TwitchEventTriggerStore:
         )
 
     def _persist_first_message_state(self) -> None:
+        if self.defer_first_message_save():
+            self._first_message_save_pending = True
+            return
+        self._first_message_save_pending = False
         try:
             self._save_first_message_state()
         except OSError as error:
@@ -1222,6 +1247,10 @@ class TwitchEventTriggerStore:
                 f"Could not save First Message trigger state: {error}",
                 source="TWITCH",
             )
+
+    def flush_deferred_first_message(self) -> None:
+        if self._first_message_save_pending:
+            self._persist_first_message_state()
 
     def _apply_raid_suppression_settings(
         self,

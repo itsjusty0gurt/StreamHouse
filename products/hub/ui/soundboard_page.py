@@ -55,6 +55,8 @@ class SoundboardPageWidget(QWidget):
         relay_config: SoundboardRelayConfig,
         relay_key: str,
         parent: QWidget | None = None,
+        *,
+        publication=None,
     ) -> None:
         super().__init__(parent)
         self.store = store
@@ -63,6 +65,7 @@ class SoundboardPageWidget(QWidget):
         self.server = server
         self.relay_client = relay_client
         self.relay_config_store = relay_config_store
+        self._publication = publication
         self.selected_button_id = ""
         self.preview_buttons: dict[str, QPushButton] = {}
 
@@ -589,6 +592,23 @@ class SoundboardPageWidget(QWidget):
     def _connect_relay(self) -> None:
         try:
             config, key = self._relay_settings()
+            if self._publication is not None:
+                store = self.relay_config_store
+
+                def completed(_changed: bool) -> None:
+                    self.setEnabled(True)
+                    self.relay_client.connect_relay(config, key)
+                    self.status_label.setText("Soundboard relay settings saved.")
+
+                def failed(message: str) -> None:
+                    self.setEnabled(True)
+                    self.relay_status_label.setText(message)
+
+                if self._publication.start(lambda: store.reserve_save(config, key, apply_now=True), completed, failed):
+                    self.setEnabled(False)
+                else:
+                    failed("Another profile change is still in progress.")
+                return
             self.relay_config_store.save(config, key)
             self.relay_client.connect_relay(config, key)
             self.status_label.setText("Soundboard relay settings saved.")

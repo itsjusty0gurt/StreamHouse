@@ -1916,6 +1916,35 @@ builder only for supported legacy default input and an absent destination.
 Owned, inactive recovery payloads are cleaned without deleting the completion
 receipt or unknown evidence. See the [released input matrix](hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix).
 
+Pass 3C enables restart-to-apply Restore and durable portable routine import.
+OBS and relay
+configuration/credential pairs share the in-process publication gate with
+those reservations. It prevents a reservation from splitting a live write.
+The separate opt-in protected-pair reservation reuses the coordinator with a
+versioned journal and required reader capability. It accepts only the exact
+OBS or relay pair, validates ciphertext without a staged plaintext copy,
+and uses only the prior digest for the credential's before-state. A null
+replacement explicitly removes that credential on recovery. Their live UI
+writers use the protected pair on a Core worker. Portable import and Restore do
+not target credential files.
+The opt-in JSON reservation also accepts loaded owner permissions for managed
+commands, queue reassignment, and initial Counter publication. It does not
+retire adjacent verified backups or make existing live writers atomic.
+Provider definition and routine-link plans reuse existing owners on detached
+stores. Counter retirement archives both validated value generations with the
+definition before retiring active files; the archive is local to the profile,
+separate from active inventory and portable transfer, and is subject to viewer
+erasure. A bound worker replays its own anchored transaction under the
+publication gate; failed replay blocks guarded readers until cold recovery.
+Editors adopt the same committed models and permits on Qt. Window close is
+deferred during publication, and direct Qt loop exit cannot release profile
+ownership early. Restore anchors after runtime shutdown and preference drain.
+Viewer Merge anchors group memberships and management history together. The
+profile worker returns fresh permits; the GUI applies the merge to its live
+records once so observations received during publication are not discarded.
+Older channel snapshots can contribute presence without recreating a removed
+local row. This is not a permanent alias between Twitch account IDs.
+
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 
 1. `STREAMHOUSE_DATA_DIR` when set (tests/smoke isolation);

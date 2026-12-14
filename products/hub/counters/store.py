@@ -13,6 +13,7 @@ from products.hub.counters.models import (
 from shared.streamhouse_runtime.json_store import (
     GuardedJsonStore,
     UnsupportedJsonSchemaError,
+    guarded_pair_publication,
 )
 from shared.streamhouse_runtime.store_presence import retire_store, verify_store_inventory
 
@@ -105,7 +106,7 @@ class CounterStore:
             if any(item.counter_id == definition.counter_id for item in definitions):
                 raise ValueError(f'Counter ID "{definition.counter_id}" already exists.')
             path = self._counter_path(definition.counter_id)
-            with self._lock_for(definition.counter_id):
+            with self._lock_for(definition.counter_id), guarded_pair_publication():
                 self._index_storage.require_current()
                 if path.exists():
                     raise ValueError(f'Counter data file "{path.name}" already exists.')
@@ -129,6 +130,42 @@ class CounterStore:
             if not any(item.counter_id == definition.counter_id for item in definitions):
                 raise KeyError(definition.counter_id)
             self.save_definitions([definition if item.counter_id == definition.counter_id else item for item in definitions])
+
+    def reserve_create(self, definition: CounterDefinition, *, apply_now: bool = False) -> bool:
+        """Prepare the index and initial value file together for cold publication."""
+        from products.hub.core.profile_transactions import reserve_guarded_json_changes
+
+        counter_id = definition.counter_id
+        with self._index_lock, self._lock_for(counter_id):
+            definitions = self.list_definitions()
+            if any(item.counter_id == counter_id for item in definitions) or self._counter_path(counter_id).exists():
+                raise ValueError(f'Counter ID "{counter_id}" already exists.')
+            ordered = sorted([*definitions, definition], key=lambda item: item.counter_id)
+            return reserve_guarded_json_changes((
+                (self._data_storage(counter_id), empty_counter_payload(
+                    counter_id, definition.reset_value, definition.numeric_type,
+                ), None),
+                (self._index_storage, {"version": INDEX_VERSION,
+                                       "counters": [item.to_dict() for item in ordered]}, None),
+            ), apply_now=apply_now)
+
+    def reserve_delete(self, counter_id: str, *, apply_now: bool = False) -> bool:
+        """Reserve an explicit retirement; the coordinator preserves both generations."""
+        from products.hub.core.profile_compatibility import ProfileStartupBlocked, profile_store_generation
+        from shared.streamhouse_runtime.json_store import guarded_publication
+        from shared.streamhouse_runtime.paths import bound_data_profile
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        counter_id = validate_counter_id(counter_id)
+        root = bound_data_profile()
+        if root is None or self.directory.resolve() != root / "counters" or (owner := bound_inventory_for(root)) is None:
+            raise ProfileStartupBlocked("Counter retirement requires the active Hub profile.")
+        with self._index_lock, self._lock_for(counter_id), guarded_publication():
+            generation = profile_store_generation(root)
+            if not any(item.counter_id == counter_id for item in self.list_definitions()):
+                raise KeyError(counter_id)
+            self._data_storage(counter_id).load(expected=True)
+            return owner.authorize_restart_transaction((), generation, retire_counter=counter_id, apply_now=apply_now)
 
     def _data_storage(self, counter_id: str) -> GuardedJsonStore:
         return GuardedJsonStore(
@@ -174,8 +211,12 @@ class CounterStore:
             return result
 
     def delete(self, counter_id: str) -> None:
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        if bound_inventory_for(self.directory.parent) is not None:
+            raise OSError("Deleting a Counter in the active Hub profile requires transactional publication.")
         counter_id = validate_counter_id(counter_id)
-        with self._index_lock, self._lock_for(counter_id):
+        with self._index_lock, self._lock_for(counter_id), guarded_pair_publication():
             definitions = self.list_definitions()
             if not any(item.counter_id == counter_id for item in definitions):
                 raise KeyError(counter_id)

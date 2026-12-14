@@ -5,18 +5,19 @@ import os
 import shutil
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from hashlib import sha256
 from pathlib import Path
-from threading import RLock
+from threading import RLock, local
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from uuid import uuid4
 
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.store_presence import (
-    established_store, publish_store, retire_store, verify_store_inventory,
+    established_store, publish_store, retire_store, verify_store_inventory, verify_store_reader,
 )
 
 
@@ -174,6 +175,28 @@ def _generation(path: Path) -> str | None:
 
 
 _GUARDED_PUBLICATION = RLock()
+_PAIRED_PUBLICATION = local()
+
+
+def guarded_publication():
+    """Serialize a profile publication decision with cooperating store writers."""
+    return _GUARDED_PUBLICATION
+
+
+@contextmanager
+def guarded_pair_publication():
+    """Do not let a Restore reservation split a legacy synchronous store pair."""
+    with _GUARDED_PUBLICATION:
+        previous = getattr(_PAIRED_PUBLICATION, "active", False)
+        _PAIRED_PUBLICATION.active = True
+        try:
+            yield
+        finally:
+            _PAIRED_PUBLICATION.active = previous
+
+
+def paired_publication_in_progress() -> bool:
+    return getattr(_PAIRED_PUBLICATION, "active", False)
 
 
 class GuardedBytesStore(Generic[ParsedJson]):
@@ -193,6 +216,7 @@ class GuardedBytesStore(Generic[ParsedJson]):
     def load(self) -> ParsedJson | None:
         with _GUARDED_PUBLICATION:
             self.invalidate()
+            verify_store_reader(self.path)
             try:
                 raw = self.path.read_bytes()
             except FileNotFoundError:
@@ -273,8 +297,24 @@ class GuardedJsonStore(Generic[ParsedJson]):
         self._permit = None
         self._unopened = False
 
+    def adopt_loaded_permission(self, source: GuardedJsonStore) -> None:
+        """Adopt the permit alongside the exact values loaded by a detached owner."""
+        if self.path != source.path or source._permit is None:
+            raise ValueError("A validated generation for the same store is required.")
+        self._permit = source._permit
+        self._expected = source._expected
+        self._unopened = False
+
+    def loaded_generation(self) -> tuple[str | None, str | None] | None:
+        return self._permit
+
     def load(self, *, expected: bool = False) -> ParsedJson | None:
-        self.invalidate()
+        with _GUARDED_PUBLICATION:
+            self.invalidate()
+            verify_store_reader(self.path)
+            return self._load(expected=expected)
+
+    def _load(self, *, expected: bool) -> ParsedJson | None:
         self._expected = self._expected or expected or established_store(self.path)
         result = inspect_json_store(self.path, self._parse, expected=self._expected,
                                     backup_parser=self._backup_parser)
@@ -337,6 +377,7 @@ class GuardedJsonStore(Generic[ParsedJson]):
     def _publish(self, raw: bytes) -> None:
         try:
             self.require_current()
+            verify_store_inventory(self.path)
             primary, backup = self._permit  # type: ignore[misc]
             if primary is not None and backup is None:
                 old = self.path.read_bytes()
@@ -362,7 +403,7 @@ def save_guarded_json_batch(
     A seeded backup is retained on failure. A shutdown between replacements
     still requires the profile-level transaction protocol, not automatic repair.
     """
-    with _GUARDED_PUBLICATION:
+    with guarded_pair_publication():
         prepared = []
         committed = []
         try:

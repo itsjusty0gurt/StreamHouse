@@ -7,6 +7,8 @@ from typing import Any
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
     GuardedJsonStore,
+    guarded_pair_publication,
+    guarded_publication,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 from products.hub.core.secret_store import SecretStore
@@ -53,11 +55,12 @@ class ObsConfigStore:
         )
 
     def load(self) -> tuple[ObsConnectionConfig, str]:
-        config = self.load_config()
-        return config, self.secret_store.load()
+        with guarded_publication():
+            return self.load_config(), self.secret_store.load()
 
     def load_config(self) -> ObsConnectionConfig:
-        return self._storage.load() or ObsConnectionConfig()
+        with guarded_publication():
+            return self._storage.load() or ObsConnectionConfig()
 
     @staticmethod
     def _parse_payload(payload: object) -> ObsConnectionConfig:
@@ -84,7 +87,12 @@ class ObsConfigStore:
 
     def save(self, config: ObsConnectionConfig, password: str) -> None:
         config.validate()
-        self._storage.require_current()
-        self.secret_store.require_current()
-        self._storage.save({"version": 1, **asdict(config)})
-        self.secret_store.save(password)
+        with guarded_pair_publication():
+            self._storage.require_current()
+            self.secret_store.require_current()
+            self._storage.save({"version": 1, **asdict(config)})
+            self.secret_store.save(password)
+
+    def reserve_save(self, config: ObsConnectionConfig, password: str, *, apply_now: bool = False) -> bool:
+        config.validate()
+        return self.secret_store.reserve_with_configuration(self._storage, {"version": 1, **asdict(config)}, password, apply_now=apply_now)

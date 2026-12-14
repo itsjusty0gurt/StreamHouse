@@ -42,6 +42,10 @@ class RoutineStore:
         self.routines = routines
         return list(self.routines)
 
+    def adopt_loaded(self, source: RoutineStore) -> None:
+        self._storage.adopt_loaded_permission(source._storage)
+        self.groups, self.routines = source.groups, source.routines
+
     def _parse_payload(
         self, payload: Any
     ) -> tuple[list[RoutineGroup], list[RoutineDefinition], bool]:

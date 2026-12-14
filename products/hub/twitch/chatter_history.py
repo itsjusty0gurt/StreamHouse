@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
 from shared.streamhouse_runtime.json_store import (
@@ -206,13 +206,19 @@ class ChatterHistoryStore:
         vip_ids: set[str] | frozenset[str] = frozenset(),
         subscriber_ids: set[str] | frozenset[str] = frozenset(),
         session_id: str = "",
+        *,
+        merged_ids: Mapping[str, str] | None = None,
     ) -> None:
         when = observed_at or datetime.now(timezone.utc)
         day = when.astimezone(timezone.utc).date().isoformat()
         for chatter in chatters:
+            user_id = str(chatter.get("user_id", ""))
+            merged_target = (merged_ids or {}).get(user_id)
+            if merged_target and merged_target not in self.records:
+                continue  # An older snapshot must not undo a later removal.
             record = self._observe(
-                str(chatter.get("user_id", "")),
-                str(chatter.get("user_name", "")),
+                merged_target or user_id,
+                "" if merged_target else str(chatter.get("user_name", "")),
                 when,
             )
             if record is not None and record.last_snapshot_day != day:
@@ -221,7 +227,9 @@ class ChatterHistoryStore:
                 self.dirty = True
             if record is not None and session_id:
                 record.session_messages.setdefault(session_id, 0)
-            if record is not None:
+            # An in-flight snapshot for a merged source contributes presence,
+            # not the Twitch username or external roles of a different ID.
+            if record is not None and not merged_target:
                 record.user_login = (
                     str(chatter.get("user_login", "")) or record.user_login
                 )

@@ -203,6 +203,11 @@ class GuardedHubPreferences:
             self._executor.shutdown(wait=True)
             self._executor = None
 
+    @property
+    def writes_blocked(self) -> bool:
+        with self._lock:
+            return self._blocked
+
     def sync(self):
         with self._lock:
             if not self._pending or self._blocked:

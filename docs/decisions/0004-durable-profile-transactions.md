@@ -61,3 +61,34 @@ the new coordinator in 3A.
 3A has focused process-interruption, startup, compatibility, and byte-preservation
 coverage. Combined regression, released-version migration, and packaged
 qualification are later slices.
+
+### Pass 3C implementation
+
+The opt-in protected reservation uses journal v2 and the
+`profile-protected-pairs-v1` reader capability. The only protected targets
+are the OBS password and Soundboard relay key, each with its registered
+configuration partner. A prior credential is represented by a digest, never
+an old secret image. Replacement carries only DPAPI ciphertext; a null image
+explicitly deletes the credential and its inventory entry. The existing
+manifest anchor controls both worker publication and cold replay. Portable
+Restore and transfer use JSON-only reservations.
+
+The opt-in Counter retirement journal v3 uses reader capability
+`profile-counter-retirement-v1`. Its only extra mutable paths are the
+retired Counter's adjacent backup and a transaction-ID-keyed local recovery
+record. Both value images and the definition are validated before anchoring.
+Publication writes the recovery record first. Retired files are no longer
+active inventory; reusing a Counter ID cannot displace its recovery record.
+Viewer erasure is applied to these records as well as ordinary backups.
+
+Bound publication is limited to the worker that reserved the transaction and
+holds the publication gate. Other guarded readers may only see a complete
+generation. If replay fails after the decision, further guarded reads fail
+until a cold restart. The worker returns verified models and matching permits
+for the GUI to install together. Normal close defers until the worker finishes;
+direct event-loop exit drains it before Core unlocks the profile. Restore
+reserves after services and preferences finish shutting down, then applies
+only during next startup. Portable routine transfer publishes its new group,
+routine, and provider links together. Viewer Merge uses the same coordinator
+for its management and membership projections; the GUI merges live
+observations onto the target rather than installing older projected records.

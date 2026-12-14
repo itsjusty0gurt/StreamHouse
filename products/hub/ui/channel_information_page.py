@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from products.hub.automation.routines import RoutineStore
+from products.hub.automation.transfer import publish_channel_information
 from products.hub.twitch.channel_information import (
     SOCIAL_SERVICES,
     ChannelInformationStore,
@@ -41,10 +43,13 @@ class ChannelInformationPage(QWidget):
         store: ChannelInformationStore,
         command_store: TwitchCommandTriggerStore | None = None,
         parent: QWidget | None = None,
+        *,
+        publication=None,
     ) -> None:
         super().__init__(parent)
         self.store = store
         self.command_store = command_store
+        self._publication = publication
         self.social_rows: dict[
             str, tuple[QCheckBox, QLineEdit, QPushButton, QLabel]
         ] = {}
@@ -372,6 +377,31 @@ class ChannelInformationPage(QWidget):
         include, edit, update, error = self.social_rows[service_id]
         try:
             url = normalize_social_url(edit.text())
+            if self._publication is not None and self.command_store is not None:
+                commands = TwitchCommandTriggerStore(self.command_store.path, RoutineStore(self.command_store.routine_store.path))
+                path, checked = self.store.path, include.isChecked()
+                expected = self.store._storage.loaded_generation()
+
+                def failed(message: str) -> None:
+                    self.setEnabled(True)
+                    error.setText(f"Could not update: {message}")
+                    error.show()
+                    update.setEnabled(True)
+
+                def completed(result) -> None:
+                    information, command_snapshot = result
+                    self.command_store.adopt_loaded_links(command_snapshot)
+                    self.store.adopt_loaded(information)
+                    self.setEnabled(True)
+                    self._social_saved(service_id)
+
+                if self._publication.start(lambda: commands.publish_social(
+                    path, service_id, url, checked, expected=expected,
+                ), completed, failed):
+                    self.setEnabled(False)
+                else:
+                    failed("Another profile change is still in progress.")
+                return
             if self.command_store is not None:
                 self.command_store.commit_social(
                     self.store, service_id, url, include.isChecked()
@@ -385,6 +415,10 @@ class ChannelInformationPage(QWidget):
             error.show()
             update.setEnabled(True)
             return
+        self._social_saved(service_id)
+
+    def _social_saved(self, service_id: str) -> None:
+        _include, edit, update, error = self.social_rows[service_id]
         # Only refresh this row: other social and multiline drafts must survive.
         edit.setText(self.store.snapshot().social_links[service_id].url)
         update.setEnabled(False)
@@ -421,6 +455,29 @@ class ChannelInformationPage(QWidget):
         candidate = self.store.snapshot()
         for field_id, editor in self._other_editors():
             setattr(candidate, field_id, normalize_multiline_text(editor.toPlainText()))
+        if (self._publication is not None and self.command_store is not None
+                and self._enable_default_id and self.enable_after_saving_check.isChecked()):
+            root, default_id = self.store.path.parent.parent, self._enable_default_id
+            expected = self.store._storage.loaded_generation()
+
+            def failed(message: str) -> None:
+                self.setEnabled(True)
+                self.status_label.setText(f"Could not save Channel Information: {message}")
+
+            def completed(result) -> None:
+                snapshot, information = result
+                enabled = snapshot.adopt(self.command_store.routine_store, command_store=self.command_store)
+                self.store.adopt_loaded(information)
+                self.setEnabled(True)
+                self._finish_save_values(candidate, enabled)
+
+            if self._publication.start(lambda: publish_channel_information(
+                root, candidate, default_id, expected=expected,
+            ), completed, failed):
+                self.setEnabled(False)
+            else:
+                failed("Another profile change is still in progress.")
+            return
         try:
             self.store.save(candidate)
         except (OSError, ValueError) as error:
@@ -442,6 +499,9 @@ class ChannelInformationPage(QWidget):
                     self.status_label.setText(f"Information saved; could not enable command: {error}")
                     self.saved.emit()
                     return
+        self._finish_save_values(candidate, enabled)
+
+    def _finish_save_values(self, candidate, enabled: bool) -> None:
         self._loading = True
         for field_id, editor in self._other_editors():
             editor.setPlainText(getattr(candidate, field_id))

@@ -8,7 +8,7 @@ import stat
 from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from threading import RLock
+from threading import RLock, get_ident
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
@@ -25,8 +25,12 @@ MANIFEST_FILENAME = "profile.json"
 STORAGE_EPOCH = 1
 INVENTORY_CAPABILITY = "established-stores-v1"
 TRANSACTION_CAPABILITY = "profile-transactions-v1"
+PROTECTED_TRANSACTION_CAPABILITY = "profile-protected-pairs-v1"
+COUNTER_RETIREMENT_CAPABILITY = "profile-counter-retirement-v1"
 BASE_READER_CAPABILITIES = frozenset({"hub-profile-v1", "twitch-trigger-catalog-0.4", INVENTORY_CAPABILITY})
-READER_CAPABILITIES = BASE_READER_CAPABILITIES | {TRANSACTION_CAPABILITY}
+READER_CAPABILITIES = BASE_READER_CAPABILITIES | {
+    TRANSACTION_CAPABILITY, PROTECTED_TRANSACTION_CAPABILITY, COUNTER_RETIREMENT_CAPABILITY,
+}
 SECRET_NAMES = frozenset({
     "twitch-token.dat", "twitch-bot-token.dat",
     "obs/password.dat", "twitch/soundboard-relay-key.dat",
@@ -70,14 +74,64 @@ def _tracked_store(name: str) -> bool:
 class ProfileStoreInventory:
     """Record establishment before publication; retire only explicit deletions."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, ownership: HubInstanceLock | None = None) -> None:
         self.manifest = root / MANIFEST_FILENAME
+        self._ownership = ownership
         self._lock = RLock()
+        self._inline_publisher: int | None = None
+        self._reads_blocked = False
+        self._reload()
+
+    def _reload(self) -> None:
         self._raw = self.manifest.read_bytes()
         self._document = json.loads(self._raw)
         if "pending_transaction" in self._document:
             raise ProfileStartupBlocked("The profile has an unfinished transaction.")
         self._names = set(self._document.get("established_stores", ()))
+
+    def authorize_restart_transaction(
+        self, changes, expected_generation, *, protected_pair: str | None = None,
+        retire_counter: str | None = None, apply_now: bool = False,
+    ) -> bool:
+        """Reserve a restore on its worker while this process still owns the profile."""
+        from products.hub.core.profile_transactions import ProfileTransactionCoordinator
+        from shared.streamhouse_runtime.json_store import guarded_publication, paired_publication_in_progress
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        root = self.manifest.parent
+        with guarded_publication(), self._lock:
+            if paired_publication_in_progress():
+                raise ProfileStartupBlocked("Restore cannot be reserved during a paired store write.")
+            if (bound_inventory_for(root) is not self or self._ownership is None
+                or not self._ownership.acquired or self._ownership.data_root != root):
+                raise ProfileStartupBlocked("Restore requires the active, exclusively owned Hub profile.")
+            self._require_current()
+            if profile_store_generation(root) != expected_generation:
+                raise ProfileStartupBlocked("Profile stores changed while preparing Restore. No data was replaced.")
+            coordinator = ProfileTransactionCoordinator(root, self._ownership, restart_inventory=self)
+            reserved = coordinator.prepare(changes, protected_pair=protected_pair, retire_counter=retire_counter)
+            if reserved and apply_now:
+                self._reads_blocked = True
+                self._inline_publisher = get_ident()
+                try:
+                    coordinator.publish_bound()
+                    self._reload()
+                    self._reads_blocked = False
+                finally:
+                    self._inline_publisher = None
+            return bool(reserved)
+
+    def owns_inline_publication(self) -> bool:
+        return self._inline_publisher == get_ident()
+
+    @property
+    def recovery_required(self) -> bool:
+        return self._reads_blocked and self._inline_publisher is None
+
+    def verify_reader(self) -> None:
+        with self._lock:
+            if self._reads_blocked and not self.owns_inline_publication():
+                raise OSError("Profile publication was interrupted. Reopen Hub before reading the profile.")
 
     def contains(self, name: str) -> bool:
         with self._lock:
@@ -187,6 +241,9 @@ def _check_manifest(path: Path) -> dict:
         raise ProfileStartupBlocked("The profile's reader capability list is invalid.")
     if "hub-profile-v1" not in required or set(required) - READER_CAPABILITIES:
         raise ProfileStartupBlocked("This profile requires capabilities that this Hub build does not have.")
+    if ({PROTECTED_TRANSACTION_CAPABILITY, COUNTER_RETIREMENT_CAPABILITY}.intersection(required)
+        and TRANSACTION_CAPABILITY not in required):
+        raise ProfileStartupBlocked("Specialized recovery requires the transaction capability.")
     names = value.get("established_stores")
     if INVENTORY_CAPABILITY in required or names is not None:
         if (INVENTORY_CAPABILITY not in required or not isinstance(names, list)
@@ -426,7 +483,7 @@ def admit_profile(
                 coordinator.cleanup()
         _check_stores(root)
         _check_private_stores(root)
-        inventory = ProfileStoreInventory(root)
+        inventory = ProfileStoreInventory(root, recovery_lock)
         inventory.adopt_verified({
             name for name in (*_profile_headers(root), *SECRET_NAMES, PREFERENCE_NAME)
             if _tracked_store(name) and (root / name).is_file()
@@ -443,4 +500,4 @@ def admit_profile(
         "required_reader_capabilities": sorted(BASE_READER_CAPABILITIES),
         "established_stores": [],
     }, indent=2).encode("utf-8") + b"\n")
-    return ProfileStoreInventory(root)
+    return ProfileStoreInventory(root, recovery_lock)

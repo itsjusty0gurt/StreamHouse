@@ -76,6 +76,10 @@ class CounterService:
         self.store.delete(counter_id)
         self._notify_changed(str(counter_id).strip().casefold())
 
+    def notify_saved_counter(self, counter_id: str) -> None:
+        """Notify consumers on the caller's thread after durable publication."""
+        self._notify_changed(counter_id)
+
     def set_enabled(self, counter_id: str, enabled: bool) -> CounterDefinition:
         return self.update_counter(counter_id, enabled=bool(enabled))
 

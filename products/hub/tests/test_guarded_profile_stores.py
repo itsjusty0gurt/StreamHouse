@@ -8,6 +8,7 @@ from products.hub.automation.routines import RoutineStore
 from products.hub.core.backup import BackupComponent, BackupError, BackupManager, BackupPreset
 from products.hub.core.profile_compatibility import admit_profile
 from products.hub.core.settings import AppSettings, SettingsStore
+from products.hub.core.single_instance import HubInstanceLock
 from products.hub.counters.models import CounterDefinition
 from products.hub.counters.store import CounterStore
 from products.hub.obs_service.config import ObsConfigStore, ObsConnectionConfig
@@ -126,10 +127,16 @@ def test_missing_established_settings_cannot_publish_restorable_defaults(
         assert {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
 
     destination = tmp_path_factory.mktemp("restore-profile")
-    admit_profile(destination, tmp_path.parent / "unused-legacy", False)
+    legacy = tmp_path.parent / "unused-legacy"
     target = destination / "config/settings.json"
-    SettingsStore(target).save(AppSettings(startup_page="Logs"))
-    BackupManager(destination).restore(healthy)
+    with HubInstanceLock(destination) as lock:
+        inventory = admit_profile(destination, legacy, False, recovery_lock=lock)
+        with bind_data_profile(destination), bind_store_inventory(inventory):
+            SettingsStore(target).save(AppSettings(startup_page="Logs"))
+            assert BackupManager(destination).restore(healthy, stage_for_restart=True).restart_required
+            assert SettingsStore(target).load().startup_page == "Logs"
+    with HubInstanceLock(destination) as lock:
+        admit_profile(destination, legacy, False, recovery_lock=lock)
     assert SettingsStore(target).load().startup_page == "Automation"
 
 

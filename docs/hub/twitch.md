@@ -249,13 +249,14 @@ template. Custom commands and aliases are never overwritten, and routines that
 read a social Variable are never deleted by social setup.
 
 The command store prepares changes using the normal default-template factories.
-`ChannelInformationStore.save` writes the prepared routine/command files and
-configuration before publishing the committed value. On an ordinary write
-failure, already-written files and their backups are restored; the page keeps
-the draft and displays a row error. This is not a cross-file, crash-recovery
-database transaction: interruption/power loss during a multi-file write remains
-a persistence limitation. Channel Information schema v3, without exposure
-fields, is part of the public Alpha baseline. Older schemas that never shipped
+In the Pass 3C working checkout, a protected profile publishes managed
+routine/command files and Channel Information through the Core journal on a
+worker. The page keeps unrelated drafts and adopts the saved row only when
+publication succeeds. On failure it shows a row error; interrupted anchored
+writes recover at startup. The integrated release has not adopted this path
+yet, and Windows power-loss qualification is outside Pass 3C. Channel
+Information schema v3, without exposure fields, is part of the public Alpha
+baseline. Older schemas that never shipped
 publicly are rejected/reset; any future publicly shipped older schema requires
 an isolated migration. Twitch authentication is unrelated and unchanged.
 

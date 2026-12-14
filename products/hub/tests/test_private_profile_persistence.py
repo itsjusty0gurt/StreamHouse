@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
 from products.hub.automation.quick_actions import QuickActionStore
 from products.hub.core.profile_compatibility import ProfileStartupBlocked, admit_profile
 from products.hub.core.secret_store import SecretStore
+from products.hub.core.single_instance import HubInstanceLock
 from products.hub.core.window_state import WindowStateStore
 from products.hub.counters.models import CounterDefinition
 from products.hub.counters.store import CounterStore
@@ -78,13 +79,16 @@ def test_inventory_adopts_valid_preexisting_files_once_and_not_missing_modules(p
 
 def test_explicit_counter_deletion_retires_the_value_store(profile):
     root, legacy = profile
-    inventory = admit_profile(root, legacy, False)
-    with bind_data_profile(root), bind_store_inventory(inventory):
-        store = CounterStore(root / "counters")
-        store.create(CounterDefinition("points", "Points", "point", "points"))
-        assert "counters/points.json" in _inventory(root)
-        store.delete("points")
-        assert "counters/points.json" not in _inventory(root)
+    with HubInstanceLock(root) as lock:
+        inventory = admit_profile(root, legacy, False, recovery_lock=lock)
+        with bind_data_profile(root), bind_store_inventory(inventory):
+            store = CounterStore(root / "counters")
+            store.create(CounterDefinition("points", "Points", "point", "points"))
+            assert "counters/points.json" in _inventory(root)
+            with pytest.raises(OSError, match="requires transactional"):
+                store.delete("points")
+            assert store.reserve_delete("points", apply_now=True)
+            assert "counters/points.json" not in _inventory(root)
     admit_profile(root, legacy, False)
     assert store.list_definitions() == []
 

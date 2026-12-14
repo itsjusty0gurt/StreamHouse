@@ -3,10 +3,12 @@ from __future__ import annotations
 import os
 import unittest
 from pathlib import Path
+from threading import Event, get_ident
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEventLoop, QObject, QTimer
 
 from products.hub.core.backup import (
     BackupComponent,
@@ -17,6 +19,10 @@ from products.hub.ui.backup_dialogs import (
     BackupSelectionDialog,
     RestoreSelectionDialog,
 )
+from products.hub.ui.profile_publication import ProfilePublication
+from products.hub.twitch.automation_triggers import TwitchEventTriggerStore
+from products.hub.automation.routines import RoutineStore
+from shared.streamhouse_runtime.json_store import guarded_publication
 
 
 class BackupDialogTests(unittest.TestCase):
@@ -65,6 +71,83 @@ class BackupDialogTests(unittest.TestCase):
             },
         )
         dialog.close()
+
+    def test_profile_close_waits_without_blocking_the_event_loop(self) -> None:
+        owner = QObject()
+        loop = QEventLoop()
+        worker_started = Event()
+        worker_release = Event()
+        observed = []
+
+        def operation():
+            worker_started.set()
+            if not worker_release.wait(5):
+                raise RuntimeError("The GUI did not process the deferred close")
+            observed.append("publication complete")
+
+        def close():
+            observed.append(("close", get_ident()))
+            loop.quit()
+
+        publication = ProfilePublication(close, owner)
+        self.assertTrue(publication.start(operation, lambda _: observed.append("completion callback"), observed.append))
+        try:
+            self.assertTrue(worker_started.wait(5))
+            self.assertTrue(publication.defer_close())
+            self.assertEqual(observed, [])
+            self.assertFalse(publication.start(operation, observed.append, observed.append))
+            QTimer.singleShot(0, worker_release.set)
+            QTimer.singleShot(5000, loop, loop.quit)
+            loop.exec()
+            self.assertEqual(observed, ["publication complete", ("close", get_ident())])
+        finally:
+            worker_release.set()
+
+    def test_first_message_persistence_does_not_stall_close_during_publication(self) -> None:
+        """The normal Twitch callback must not strand an incoming close request."""
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            routines = RoutineStore(root / "automation/routines.json")
+            store = TwitchEventTriggerStore(root / "twitch/event_triggers.json", routines)
+            store.load()
+            self._exercise_close_during_twitch_save(store)
+
+    def _exercise_close_during_twitch_save(self, store) -> None:
+        owner = QObject()
+        loop = QEventLoop()
+        ready = Event()
+        close_processed = Event()
+        evidence = []
+        publication = ProfilePublication(loop.quit, owner)
+        store.defer_first_message_save = lambda: publication.busy
+
+        def operation():
+            with guarded_publication():
+                ready.set()
+                # This wait is a watchdog, not a sleep used to make ordering likely.
+                evidence.append(close_processed.wait(2))
+
+        def twitch_callback_then_close():
+            QTimer.singleShot(0, request_close)
+            store._persist_first_message_state()
+
+        def request_close():
+            close_processed.set()
+            self.assertFalse(store.first_message_state_path.exists())
+            if not publication.defer_close():
+                loop.quit()
+
+        self.assertTrue(publication.start(operation, lambda _: None, self.fail))
+        self.assertTrue(ready.wait(5))
+        QTimer.singleShot(0, twitch_callback_then_close)
+        QTimer.singleShot(5000, loop, loop.quit)
+        loop.exec()
+        publication.finish_after_event_loop()
+        self.assertEqual(evidence, [True], "A Twitch save held Qt until the publication worker released its gate")
+        store.flush_deferred_first_message()
+        self.assertTrue(store.first_message_state_path.is_file())
 
 
 if __name__ == "__main__":

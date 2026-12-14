@@ -14,6 +14,8 @@ from PySide6.QtCore import QObject, Signal
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
     GuardedJsonStore,
+    guarded_pair_publication,
+    guarded_publication,
 )
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.paths import user_data_root
@@ -79,7 +81,9 @@ class SoundboardRelayConfigStore:
         )
 
     def load(self) -> tuple[SoundboardRelayConfig, str]:
-        config = self.load_config()
+        with guarded_publication():
+            config = self.load_config()
+            secret = self.secret_store.load()
         # Hub owns only the relay base URL and its per-channel encrypted key.
         # Hosted relay server keys/database environment values are deliberately
         # not read into the Hub process.
@@ -108,10 +112,11 @@ class SoundboardRelayConfigStore:
                 f"remove_after={RELAY_COMPATIBILITY_REMOVE_AFTER}",
             )
         config.url = selection.value.rstrip("/")[:500]
-        return config, self.secret_store.load()
+        return config, secret
 
     def load_config(self) -> SoundboardRelayConfig:
-        return self._storage.load() or SoundboardRelayConfig()
+        with guarded_publication():
+            return self._storage.load() or SoundboardRelayConfig()
 
     def _parse_payload(self, payload: object) -> SoundboardRelayConfig:
         if not isinstance(payload, dict):
@@ -137,10 +142,17 @@ class SoundboardRelayConfigStore:
 
     def save(self, config: SoundboardRelayConfig, key: str) -> None:
         config.validate()
-        self._storage.require_current()
-        self.secret_store.require_current()
-        self._storage.save({"version": self.VERSION, **asdict(config)})
-        self.secret_store.save(key.strip())
+        with guarded_pair_publication():
+            self._storage.require_current()
+            self.secret_store.require_current()
+            self._storage.save({"version": self.VERSION, **asdict(config)})
+            self.secret_store.save(key.strip())
+
+    def reserve_save(self, config: SoundboardRelayConfig, key: str, *, apply_now: bool = False) -> bool:
+        config.validate()
+        return self.secret_store.reserve_with_configuration(
+            self._storage, {"version": self.VERSION, **asdict(config)}, key.strip(), apply_now=apply_now,
+        )
 
 
 class SoundboardRelayClient(QObject):

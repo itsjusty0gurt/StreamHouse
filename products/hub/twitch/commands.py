@@ -186,7 +186,20 @@ class TwitchCommandTriggerStore:
         return list(self.triggers)
 
     def load_for_startup(self) -> list[TwitchCommandTrigger]:
-        return self.load()
+        from shared.streamhouse_runtime.paths import bound_data_profile
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        root = bound_data_profile()
+        if root is None or bound_inventory_for(root) is None:
+            return self.load()
+        from products.hub.automation.transfer import publish_command_startup_defaults
+
+        loaded = publish_command_startup_defaults(root).providers["command_store"]
+        self.adopt_loaded_links(loaded)
+        self._external_storage.adopt_loaded_permission(loaded._external_storage)
+        self.external_commands = loaded.external_commands
+        self.external_load_error = loaded.external_load_error
+        return list(self.triggers)
 
     def _parse_payload(
         self, payload: object, *, check_links: bool = True, routine_lookup=None,
@@ -557,6 +570,24 @@ class TwitchCommandTriggerStore:
         service_id: str,
         url: str,
         include: bool,
+        *,
+        stage_for_restart: bool = False,
+    ) -> None:
+        if stage_for_restart:
+            from shared.streamhouse_runtime.json_store import guarded_publication
+
+            with guarded_publication():
+                commands = TwitchCommandTriggerStore(self.path, RoutineStore(self.routine_store.path))
+                commands.load(initialize=False)
+                information = ChannelInformationStore(information_store.path)
+                information.load()
+                commands._commit_social(information, service_id, url, include, stage_for_restart=True)
+        else:
+            self._commit_social(information_store, service_id, url, include, stage_for_restart=False)
+
+    def _commit_social(
+        self, information_store: ChannelInformationStore, service_id: str, url: str, include: bool,
+        *, stage_for_restart: bool, apply_now: bool = False,
     ) -> None:
         """Commit one row and its setup-driven defaults without publishing drafts.
 
@@ -620,10 +651,33 @@ class TwitchCommandTriggerStore:
                 "version": self.VERSION,
                 "triggers": [asdict(item) for item in triggers],
             }, lambda payload: self._parse_payload(payload, routine_lookup=lookup)))
+        if stage_for_restart:
+            information_store.reserve_save(information, related_writes=related_writes, apply_now=apply_now)
+            return
         information_store.save(information, related_writes=related_writes)
         self.triggers = triggers
         self.routine_store.groups = groups
         self.routine_store.routines = routines
+
+    def publish_social(self, information_path: Path, service_id: str, url: str, include: bool, *, expected):
+        """Publish the three related files then load matching cache generations."""
+        from shared.streamhouse_runtime.json_store import guarded_publication
+
+        with guarded_publication():
+            information = ChannelInformationStore(information_path)
+            information.load()
+            if information._storage.loaded_generation() != expected:
+                raise ValueError("Channel Information changed. Reopen the editor before saving.")
+            self.load(initialize=False)
+            self._commit_social(information, service_id, url, include, stage_for_restart=True, apply_now=True)
+            self.load(initialize=False)
+            information.load()
+            return information, self
+
+    def adopt_loaded_links(self, source: TwitchCommandTriggerStore) -> None:
+        self.routine_store.adopt_loaded(source.routine_store)
+        self._storage.adopt_loaded_permission(source._storage)
+        self.triggers = source.triggers
 
     def reset_default(self, default_id: str) -> TwitchCommandTrigger:
         self._require_current_links()

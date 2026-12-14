@@ -349,7 +349,7 @@ class UserGroupService:
                 lambda: self.store.memberships.__setitem__(stable_user_id, previous)
             )
 
-    def merge_users(self, source_user_id: str, target_user_id: str) -> None:
+    def merge_users(self, source_user_id: str, target_user_id: str, *, save: bool = True) -> None:
         source = str(source_user_id).strip()
         target = str(target_user_id).strip()
         if not source or not target or source == target:
@@ -360,6 +360,8 @@ class UserGroupService:
             return
         self.store.memberships[target] = old_target | old_source
         self.store.memberships.pop(source, None)
+        if not save:
+            return
 
         def rollback() -> None:
             self.store.memberships[source] = old_source

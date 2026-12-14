@@ -130,6 +130,7 @@ class ModuleContext:
     )
     command_automation: object | None = field(default=None, repr=False)
     commands_changed: Callable[[str], None] | None = field(default=None, repr=False)
+    profile_publication: object | None = field(default=None, repr=False)
     commit_registration: Callable[[], None] = field(default=_no_op, repr=False)
     rollback_registration: Callable[[], None] = field(default=_no_op, repr=False)
 

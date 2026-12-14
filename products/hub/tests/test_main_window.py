@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QListWidgetItem,
     QMenu,
     QMenuBar,
     QMessageBox,
@@ -4163,6 +4164,7 @@ class MainWindowTests(unittest.TestCase):
         self.window.current_memory_stream_id = "stream-456"
 
         with (
+            patch("products.hub.ui.main_window.bound_inventory_for", return_value=object()),
             patch(
                 "products.hub.ui.main_window.RestoreSelectionDialog",
                 return_value=dialog,
@@ -4172,17 +4174,59 @@ class MainWindowTests(unittest.TestCase):
                 "question",
                 return_value=QMessageBox.StandardButton.Yes,
             ),
-            patch.object(self.window, "_start_backup_job") as start_job,
+            patch.object(self.window, "close") as close,
         ):
             self.window._restore_inspected(inspection)
+        close.assert_called_once_with()
+        self.assertEqual(self.window.restore_on_exit.active_stream_id, "stream-456")
+        self.assertEqual(self.window.restore_on_exit.components, (BackupComponent.COUNTER_VALUES,))
 
-        operation = start_job.call_args.args[0]
-        operation()
-        self.release_controller.restore_backup.assert_called_once_with(
-            inspection.archive,
-            (BackupComponent.COUNTER_VALUES,),
-            active_stream_id="stream-456",
-        )
+    def test_bound_restore_requests_close_before_worker_or_live_reload(self) -> None:
+        inspection = Mock(archive=Path("selected.streamhousebackup"))
+        dialog = Mock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.selected_components.return_value = (BackupComponent.HUB_SETTINGS,)
+        with (
+            patch("products.hub.ui.main_window.bound_inventory_for", return_value=object()),
+            patch("products.hub.ui.main_window.RestoreSelectionDialog", return_value=dialog),
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+            patch.object(self.window, "close") as close,
+            patch.object(self.window, "_start_backup_job") as start,
+        ):
+            self.window._restore_inspected(inspection)
+        close.assert_called_once_with()
+        start.assert_not_called()
+        self.assertEqual(self.window.restore_on_exit.archive, inspection.archive)
+        self.assertEqual(self.window.restore_on_exit.components, (BackupComponent.HUB_SETTINGS,))
+
+    def test_bound_viewer_merge_hands_the_worker_result_to_the_live_models(self) -> None:
+        source = QListWidgetItem("Source")
+        source.setData(Qt.ItemDataRole.UserRole, "101")
+        self.window.memory_viewer_list.addItem(source)
+        self.window.memory_viewer_list.setCurrentItem(source)
+        self.chatter_history_store.records = {
+            "101": Mock(user_id="101", user_name="Source"),
+            "202": Mock(user_id="202", user_name="Target"),
+        }
+        prepared = Mock()
+        with (
+            patch("products.hub.ui.main_window.bound_inventory_for", return_value=object()),
+            patch("products.hub.ui.main_window.ViewerMerge.capture", return_value=prepared) as capture,
+            patch("products.hub.ui.main_window.QInputDialog.getItem", return_value=("Target (202)", True)),
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+            patch.object(self.window.profile_publication, "start", return_value=True) as start,
+            patch.object(self.window, "_select_merged_viewer") as select,
+        ):
+            self.window._merge_viewer_record()
+            operation, completed, _failed = start.call_args.args
+            self.assertEqual(operation, prepared.publish)
+            result = object()
+            start.call_args.kwargs["adopt"](result)
+            completed(None)
+        capture.assert_called_once_with(self.chatter_history_store, self.window.user_groups, "101", "202")
+        prepared.adopt.assert_called_once_with(self.chatter_history_store, self.window.user_groups, result)
+        self.chatter_history_store.merge_records.assert_not_called()
+        select.assert_called_once_with("202")
 
     def test_memory_buttons_follow_viewer_and_memory_selection(self) -> None:
         buttons = (

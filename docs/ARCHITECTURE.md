@@ -265,6 +265,17 @@ preserves active recovery evidence and prunes only verifiably owned inactive
 payloads. See the
 [released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix).
 
+Pass 3C uses restart reservations for Restore and durable worker publication
+for portable routine imports. Protected reservations carry their own reader
+capability and only an approved role's DPAPI ciphertext or explicit deletion.
+They do not retain an old secret image or make credentials portable.
+Provider edits can stage definitions and routine links together. Counter
+retirement preserves independent, scrub-aware recovery copies. Live editors
+adopt the worker's verified cache and permissions before enabling editing.
+Window close is deferred while a worker publishes; direct event-loop exit
+drains the worker before Core releases the profile lock. Viewer Merge anchors
+history and memberships together while retaining observations in the live cache.
+
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible
 data. Credentials, chat/message history, logs, diagnostics, and AI-owned data

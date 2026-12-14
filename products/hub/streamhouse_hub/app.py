@@ -5,7 +5,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
+from shared.streamhouse_runtime.store_presence import bound_inventory_for
 
 from products.hub.core.events import Events
 from products.hub.core.diagnostics import DiagnosticsService
@@ -157,7 +158,11 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
     try:
         exit_code = application.exec()
     finally:
+        window.profile_publication.finish_after_event_loop()
         if isinstance(preferences, GuardedHubPreferences):
+            inventory = bound_inventory_for(window.data_root)
+            if inventory is not None and inventory.recovery_required:
+                preferences.block_writes()
             preferences.finish()
 
     Logger.info(
@@ -168,6 +173,22 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
     if diagnostics is not None:
         diagnostics.checkpoint("shutdown started")
     shutdown_application()
+    if (request := window.restore_on_exit) is not None:
+        # Finalize only after Qt, profile publications, backups, and preference
+        # writes have drained, while hub_main still holds the canonical lock.
+        window.backup_thread_pool.waitForDone()
+        try:
+            report = window.release_controller.reserve_restore_after_shutdown(
+                request,
+                shutdown_ok=(exit_code == 0 and window.persistence_shutdown_ok
+                             and not (isinstance(preferences, GuardedHubPreferences) and preferences.writes_blocked)),
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            Logger.warning(f"Restore not queued: {error}", source="DATA")
+            QMessageBox.warning(None, "Restore Not Queued", str(error))
+        else:
+            if report.restart_required:
+                Logger.info("Restore queued. Reopen Hub to apply it.", source="DATA")
     Logger.info("Streamhouse Hub shut down.", source="APP")
 
     if exit_code != 0:

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from products.hub.automation.transfer import publish_automation_edit, reserve_provider_edit
 from products.hub.twitch.commands import (
     ExternalCommand,
     TwitchCommandPermission,
@@ -165,11 +166,15 @@ class TwitchCommandManagerDialog(QDialog):
         routine_id: str,
         parent: QWidget | None = None,
         commands_changed: Callable[[], None] | None = None,
+        *,
+        publication=None,
     ) -> None:
         super().__init__(parent)
         self.store = store
         self.routine_id = routine_id
         self.commands_changed = commands_changed or (lambda: None)
+        self._publication = publication
+        self._pending_edit = False
         self.created_trigger_id = ""
         self.selected_trigger_id = ""
         self.selected_routine_id = ""
@@ -269,6 +274,8 @@ class TwitchCommandManagerDialog(QDialog):
         dialog = TwitchCommandDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_edit("attach_routine", self.routine_id, **dialog.values()):
+            return
         try:
             command = self.store.attach_routine(self.routine_id, **dialog.values())
         except (OSError, TypeError, ValueError) as error:
@@ -289,6 +296,8 @@ class TwitchCommandManagerDialog(QDialog):
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_edit("update", command.trigger_id, **dialog.values()):
+            return
         try:
             updated = self.store.update(command.trigger_id, **dialog.values())
         except (OSError, TypeError, ValueError) as error:
@@ -296,3 +305,43 @@ class TwitchCommandManagerDialog(QDialog):
             return
         self.commands_changed()
         self._refresh(updated.trigger_id)
+
+    def reject(self) -> None:
+        if not self._pending_edit:
+            super().reject()
+
+    def _publish_edit(self, action, *args, **kwargs) -> bool:
+        if self._publication is None:
+            return False
+        routines = self.store.routine_store
+        root = routines.path.parent.parent
+        expected = {store.path.relative_to(root).as_posix(): store._storage.loaded_generation()
+                    for store in (routines, self.store)}
+        registry = self.store.variable_registry
+        definitions = registry.definitions() if registry is not None else None
+
+        def finish_edit() -> None:
+            self._pending_edit = False
+            self.setEnabled(True)
+
+        def failed(message: str) -> None:
+            finish_edit()
+            self.status_label.setText(f"Could not save: {message}")
+
+        def completed(snapshot) -> None:
+            command = snapshot.adopt(routines, command_store=self.store)
+            if action == "attach_routine":
+                self.created_trigger_id = command.trigger_id
+            finish_edit()
+            self.commands_changed()
+            self._refresh(command.trigger_id)
+
+        if self._publication.start(lambda: publish_automation_edit(root, lambda: reserve_provider_edit(
+            root, "commands", action, *args, apply_now=True, editor_generations=expected,
+            variable_definitions=definitions, **kwargs,
+        ), ("command_store",)), completed, failed):
+            self._pending_edit = True
+            self.setEnabled(False)
+        else:
+            failed("Another profile change is still in progress.")
+        return True

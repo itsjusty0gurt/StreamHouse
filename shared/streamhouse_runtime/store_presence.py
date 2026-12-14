@@ -30,6 +30,11 @@ def _owner(path: Path):
     return _inventory, relative
 
 
+def bound_inventory_for(root: Path):
+    """Return the active inventory only for the exact selected profile."""
+    return _inventory if root.resolve() == bound_data_profile() else None
+
+
 def established_store(path: Path) -> bool:
     owner, name = _owner(path)
     return owner is not None and owner.contains(name)
@@ -55,3 +60,9 @@ def verify_store_inventory(path: Path) -> None:
     owner, name = _owner(path)
     if owner is not None:
         owner.verify(name)
+
+
+def verify_store_reader(path: Path) -> None:
+    owner, _name = _owner(path)
+    if owner is not None:
+        owner.verify_reader()
