@@ -51,6 +51,203 @@
 
 ## Active development focus
 
+**Core Data Integrity Pass 3D — accepted on the Pass 3 branch.** The final
+candidate passed one uninterrupted full regression gate: **2,190 tests and
+576 subtests**, exit 0, with no failures, errors, skips, or native exits.
+Focused validation passed **196 tests and 12 subtests**. Earlier failed and
+interrupted runs remain recorded below. The historical native Windows
+access violations (`0xC0000005`) remain unresolved; these results do not
+establish their cause or show permanent resolution.
+
+A fresh isolated Windows package from the validated sources passed both
+packaged acceptance cases (**five offscreen launches**) using disposable
+profiles. It verified protected-profile startup and repeat launch, clean
+shutdown, interrupted Restore and routine transfer recovery, stable linked
+IDs, unchanged recovery archives, and idempotent restart. This verifies
+process-interruption recovery, not physical power-loss durability or an
+installer upgrade. The Dashboard identifier is `Version 0.4.0-alpha — Core
+Data Integrity Pass 3D Acceptance`; Windows product and file versions are
+both `0.3.0-alpha`. Local package and evidence: `.test-tmp/p3d-final/`;
+executable SHA-256:
+`02a065305bbaafe1ca69d31d495923f57bf1deb7c79d7889eb80feecee495b8a`.
+Production data and the normal distribution were not touched. Pass 3 is
+not merged into `develop`; Pass 4 has not begun.
+
+**2026-12-13 — Core Data Integrity Pass 3D — acceptance corrections.**
+MainWindow now constructs the publication owner before module registration.
+Protected-profile startup is exercised with the actual catalog and an
+exclusively owned disposable profile, not only an unbound widget fixture.
+
+Activity and stream-session observations update their existing live models
+while publication is busy, then persist with the original guarded generations.
+An unsuccessful or stale flush leaves observations pending; it never reloads
+or overwrites a newer generation. Ordinary close stops the save timer and
+flushes after publication settles. If Qt exits directly, the process drains
+publication and applies its queued cache handoff before attempting the final
+observation saves or releasing profile ownership. Recovery-required profiles
+skip these writes.
+
+The equivalent-wait review covered First Message and group/chatter saves,
+Counter refresh, stream-session transitions, automatic Automation admission
+and queue polling, and Core If reevaluation. Pending automatic routines keep
+their event context in the normal queue; store-backed Variables are read
+after publication. Conditions coalesce pending dependency notifications.
+This does not migrate already-running Automation tasks or certify all
+nested Qt event-loop behavior; those limits remain outside this correction.
+
+The isolated `Version 0.4.0-alpha — Core Data Integrity Pass 3D Acceptance`
+package (`0.3.0-alpha` Windows file and product versions) passed **five**
+offscreen GUI launches and clean shutdowns across a clean protected profile,
+repeat launch, interrupted Restore, interrupted transfer, and repeat
+recovery. The tests verified stable routine/group/trigger links and unchanged
+selected and safety backup bytes. No installer or physical power-loss test
+was run; the recovery result is for process interruption.
+
+The focused migration, persistence, queue, condition and lifecycle gate
+passed **220 tests and 18 subtests**. A separate condition-runtime run passed
+**9 tests**, including the additional publication-resume case. Python
+compilation and `git diff --check` passed.
+
+The uninterrupted full gate **did not pass**. Its first attempt lost the
+terminal session before a final result could be verified. The preserved run
+reached 32% and then exited with Windows access violation `0xC0000005`
+(`-1073741819`) in MainWindow fixture setup while constructing the Twitch
+Account `QNetworkAccessManager` (`account_page.py:236`). Pytest produced no
+final totals or JUnit report; the fault trace is preserved locally in
+`.test-tmp/pass3d-corrections/final-regression/pytest.log`. The Account page
+and its factory are unchanged from `566a66e3`, and the historical records
+include access violations at the same constructor. This does not establish
+the cause of this crash or rule out indirect effects from the current
+changes. At that point Pass 3D was still unaccepted. A targeted baseline
+comparison should retain active test names and native crash diagnostics;
+another uninstrumented full-suite retry would not explain the failure.
+
+The suspended Automation Pass 2B checkpoint `e2f6a3a9` contains an independent
+thread-predicate change *for its existing Pass 2A dispatcher*: it substitutes
+`QThread.isMainThread()` for comparing temporary thread wrappers and rejects
+construction on a worker. The archived native watchpoint shows wrapper
+deallocation destroying Qt's GUI thread before a later `QEventLoop::exec`
+fault. Neither the dispatcher nor its continuation infrastructure exists at
+`566a66e3` or in the Pass 3D corrections. The Qt predicate can be
+used independently at a proven GUI-only call site, but the dispatcher hunk
+cannot be transplanted here, and the Account and Raid constructors do not
+perform that comparison. Remaining wrapper-based checks are not evidence
+that any of them caused the constructor faults. No ownership change or
+Automation continuation code was imported.
+
+The bounded Windows debugger comparison used Python 3.13.14 and
+PySide6/Qt 6.11.1 with separate disposable profiles. Untouched Pass 3C
+(`566a66e3`) printed 761 pass markers before the diagnostic time limit
+stopped the process, with no native fault captured and no pytest summary.
+The Pass 3D replay ended at the baseline's last completed test,
+`test_twitch_event_trigger_executes_connected_routine`. Its 765 cases
+preserved baseline order and included four additional Pass 3D cases. It
+finished with **764 passes, 192 passing subtests, one failure**, exit 1,
+and no native fault captured.
+
+The separate assertion in `test_network_backed_command_runs_off_the_qt_thread`
+was the one-second wait for the mocked stream lookup to start, not the
+responsiveness assertion. The same five-test slice without a debugger
+reproduced the identical assertion on both trees (**4 passes, 1 failure**
+each). The baseline's longer replay passed that test. This demonstrates
+that the assertion failure can occur without the Pass 3D changes; it does
+not establish its cause or connect it to the native exit. The test and its
+deadlines are unchanged. Logs and ledgers are retained under
+`.test-tmp/pass3d-corrections/native-comparison/`. No blind full-suite
+retry was run. The constructor crash mechanism and the full gate remain
+unresolved at that point; that diagnostic step did not build or publish.
+
+**Pass 3D follow-up — command test synchronization and Qt teardown.** A paired
+trace on Pass 3C and Pass 3D showed the command worker starting promptly off
+the GUI thread. Store-backed Variable snapshots and routine preparation took
+roughly 0.9–1.0 seconds before the mocked lookup, straddling the test's
+one-second start assertion. The fixture now uses a local empty registry for
+unrelated ambient providers; the original routine, worker path, deadlines,
+and reply assertion remain. It explicitly checks the lookup is off the GUI
+thread and releases/drains the worker even when an assertion fails. This
+corrects what the test measures; no Twitch runtime change was made.
+
+Both pages construct a page-owned `QNetworkAccessManager` on the GUI thread.
+Account uses a page-bound avatar completion slot and generation checks. Raid
+cancels pending thumbnails on normal shutdown; its standalone test fixture
+only called `processEvents()` after `deleteLater()`. A real Qt probe showed
+the Raid manager was still valid after that fixture had cleaned up its
+temporary storage. The fixture now delivers deferred deletion explicitly.
+Regression coverage checks a pending Raid reply and both managers in
+MainWindow teardown. The Raid fixture runs after the MainWindow constructor
+crash window in the normal suite order, so this defect does not explain that
+earlier crash. No production ownership change was supported by the audit.
+
+Focused validation passed **196 tests and 12 subtests**, exit 0. All 15
+changed Python files compiled and `git diff --check` passed. No product
+changes were added in this follow-up.
+
+One subsequent uninterrupted full gate passed **2,190 tests and 576
+subtests**, exit 0 in 19:40, with no failures, errors, skips, or native
+exits. It used the established runner with both released-binary fixture
+inputs, fault-handler output, and an unfiltered test-order ledger. The
+records are under `.test-tmp/pass3d-corrections/full-after-test-isolation/`.
+The earlier interrupted and failed gates remain part of the record. This
+pass cleared the regression gate but did not establish or resolve
+the historical native crash cause. The existing isolated package still
+matches all nine changed runtime sources; no new package was created for
+these test-only corrections at that stage. A fresh package was then built
+for the final acceptance recorded above.
+
+**2026-12-13 — Core Data Integrity Pass 3D — combined acceptance blocked.**
+Qualification used the clean Pass 3C checkpoint `566a66e3` and disposable
+profiles only. The combined migration, persistence, Restore, transfer,
+shutdown and backup gate passed **217 tests and 22 subtests**, including all
+four published Alpha serialization fixtures. Four additional injected
+disk-full/access-denied cases passed: a failure before the manifest decision
+preserved the old state; failure after the first target publication recovered
+the complete new state. The known-good backup stayed byte-identical.
+
+Two acceptance blockers reproduced:
+
+- **Protected-profile packaged startup:** the isolated Windows build fails
+  during MainWindow module registration. `MainWindow.__init__` calls
+  `_initialize_modules` before it creates `self.profile_publication`. The
+  context factory evaluates that missing attribute when inventory is bound;
+  unbound widget fixtures take the other branch. Both a clean profile and an
+  interrupted-Restore package probe failed to complete; the clean-profile
+  startup log identifies the exact exception site. A source test using
+  real protected-profile admission reproduced `AttributeError: 'MainWindow'
+  object has no attribute 'profile_publication'`. The UI could not be accepted.
+- **Close while publishing:** a controlled Qt probe held the publication
+  gate on the worker and delivered a synthetic Twitch activity save before
+  a queued close. The close did not reach Qt before the watchdog released
+  the gate. `ActivityHistoryStore.add()` synchronously saves via the same
+  guard the worker holds. This is a reproduced event-loop stall, not evidence
+  of profile corruption or a permanent lock deadlock. The regular First
+  Message deferral does not cover this path.
+
+The isolated acceptance executable was built from `566a66e3` with Dashboard
+label `Version 0.4.0-alpha — Core Data Integrity Pass 3D Acceptance`; both
+Windows version fields are `0.3.0-alpha`. It was not accepted or copied to
+the normal distribution output. The newly built frozen startup driver
+(without MainWindow) passed all **four**
+released-Alpha cases, including interrupted activation and repeated launch.
+A second frozen-driver check recovered an interrupted Restore and a subsequent
+routine transfer, preserved the selected archive and safety backup byte for
+byte, and kept the same completed receipt on the next restart. This is
+pre-UI package evidence, not a substitute for opening the actual Hub.
+
+The uninterrupted full regression (`tools/development/run_tests.ps1 -q`,
+with offscreen Qt, disposable data/LocalAppData, and loopback access) passed
+**2,183 tests and 576 subtests** in **16m 27s**, exit code 0. No native exit,
+failure, error, or skip was reported. The two failing acceptance probes were
+run separately against the same source checkpoint and remain blockers.
+
+The process-exit tests and injected I/O errors qualify only their tested
+ordering/recovery boundaries. File contents are flushed before replacement;
+these tests do not prove ordering or persistence of Windows directory and
+volume metadata through a sudden power cut. No power was interrupted and no
+installer qualification, release promotion, merge, or Pass 4 was undertaken.
+The follow-up needs a bound-profile startup regression and a live activity
+save/close regression before rebuilt packaged acceptance. `git diff --check`
+passed; only this status record changed, and it was not committed or pushed.
+
 **2026-12-13 — Core Data Integrity Pass 3C — transactional publication.**
 The implementation connects the paired OBS and relay configuration/DPAPI
 edits, provider definition/routine links (including Twitch First Message state),

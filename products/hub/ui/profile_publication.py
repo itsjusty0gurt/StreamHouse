@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, QThreadPool, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThreadPool, QTimer, Qt, Signal, Slot
 
 from products.hub.ui.backup_dialogs import BackupJob
 
@@ -48,6 +48,11 @@ class ProfilePublication(QObject):
     def finish_after_event_loop(self) -> None:
         """Keep ownership if the application quits without a window close event."""
         self._pool.waitForDone()
+        if self._job is not None:
+            # The worker is done but Qt may not have delivered its result.
+            # Apply the matching cache handoff, without UI completion actions.
+            self._closing = True
+            QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
 
     @Slot(object)
     def _succeeded(self, result) -> None:

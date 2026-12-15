@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -47,6 +48,7 @@ class StreamSessionStore:
         self.sessions: list[StreamSession] = []
         self.current: StreamSession | None = None
         self.dirty = False
+        self.defer_save: Callable[[], bool] = lambda: False
         self.retention_days = 365
 
     def load(self) -> None:
@@ -90,7 +92,7 @@ class StreamSessionStore:
         return sessions, current_session, clean_retention_days
 
     def save(self) -> None:
-        if not self.dirty:
+        if not self.dirty or self.defer_save():
             return
         payload = {
             "version": self.VERSION,

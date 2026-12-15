@@ -4441,6 +4441,8 @@ class AutomationPage(QWidget):
         self._refresh_queues(queue.queue_id)
 
     def _poll_queues(self) -> None:
+        if self._publication is not None and self._publication.busy:
+            return
         rejected = cancelled = 0
         for queue in self.queue_store.queues:
             counts = self.queue_manager.outcome_counts(queue.queue_id)

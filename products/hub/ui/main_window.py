@@ -454,6 +454,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self._hub_started_monotonic = monotonic()
+        self.profile_publication = ProfilePublication(self.close, self)
 
         self.ai_lifecycle = AIConnectionLifecycle(
             self._handle_ai_lifecycle_disconnect
@@ -489,6 +490,7 @@ class MainWindow(QMainWindow):
         )
         self.session_store = session_store or StreamSessionStore()
         self.session_tracker = StreamSessionTracker(self.session_store)
+        self.activity_history.defer_save = self.session_store.defer_save = lambda: self.profile_publication.busy
         self.twitch_health = TwitchHealth()
         self.release_controller = release_controller or ReleaseController()
         self.diagnostics_service = diagnostics_service
@@ -715,6 +717,7 @@ class MainWindow(QMainWindow):
             self.custom_variable_store,
             self.automation_queue_manager,
             self.variable_registry,
+            defer_profile_reads=lambda: self.profile_publication.busy,
         )
         self.command_automation_service = AutomationService(
             self.twitch_command_trigger_store.routine_store,
@@ -722,6 +725,7 @@ class MainWindow(QMainWindow):
             self.custom_variable_store,
             self.automation_queue_manager,
             variable_registry=self.variable_registry,
+            defer_profile_reads=lambda: self.profile_publication.busy,
         )
         self._initialize_modules(data_root, routine_store)
         self.custom_event_dispatcher = CustomEventDispatcher(
@@ -801,6 +805,7 @@ class MainWindow(QMainWindow):
             self.variable_registry,
             self._handle_if_automation_event,
             parent=self,
+            defer_profile_reads=lambda: self.profile_publication.busy,
         )
         self.music_player_service.automation_event.connect(
             self._handle_music_automation_event
@@ -838,7 +843,6 @@ class MainWindow(QMainWindow):
         self.backup_thread_pool = QThreadPool(self)
         self.backup_thread_pool.setMaxThreadCount(1)
         self._backup_workers: set[BackupJob] = set()
-        self.profile_publication = ProfilePublication(self.close, self)
         self._counter_refresh_deferred = False
         self._group_save_deferred = False
         self.twitch_event_trigger_store.defer_first_message_save = lambda: self.profile_publication.busy
@@ -6211,8 +6215,6 @@ class MainWindow(QMainWindow):
                 f"Could not save Twitch activity history: {error}",
                 source="TWITCH",
             )
-            self.activity_entries.insert(0, persisted)
-            del self.activity_entries[ActivityHistoryStore.LIMIT :]
         self._sync_activity_feed()
 
     @Slot()
@@ -8943,6 +8945,11 @@ class MainWindow(QMainWindow):
                 f"Could not save Twitch stream sessions: {error}",
                 source="TWITCH",
             )
+        try:
+            self.activity_history.flush_pending()
+        except OSError as error:
+            succeeded = False
+            Logger.error(f"Could not save pending Twitch activity: {error}", source="TWITCH")
         return succeeded
 
     @Slot()
@@ -9441,6 +9448,7 @@ class MainWindow(QMainWindow):
         self.centralWidget().setEnabled(not busy)
         if not busy:
             self.twitch_event_trigger_store.flush_deferred_first_message()
+            self.core_if_trigger_runtime.resume_profile_reads()
             if self._counter_refresh_deferred:
                 self._refresh_counters_page()
 
@@ -9450,6 +9458,19 @@ class MainWindow(QMainWindow):
         if inventory is not None and inventory.recovery_required:
             Logger.error("Profile publication was interrupted. Reopen Hub for recovery.", source="DATA")
             self.close()
+
+    def finish_profile_publication(self) -> None:
+        """Drain Qt ownership handoff before any last save and profile unlock."""
+        self.profile_publication.finish_after_event_loop()
+        if self._shutting_down:
+            return
+        inventory = bound_inventory_for(self.data_root)
+        if inventory is not None and inventory.recovery_required:
+            self.persistence_shutdown_ok = False
+            return
+        self.twitch_event_trigger_store.flush_deferred_first_message()
+        if not self._save_chatter_history():
+            self.persistence_shutdown_ok = False
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.profile_publication.defer_close():
@@ -9463,6 +9484,7 @@ class MainWindow(QMainWindow):
         self.custom_event_dispatcher.stop()
         self.system_trigger_runtime.stop()
         self.daily_memory_timer.stop()
+        self.chatter_history_save_timer.stop()
         self._memory_viewer_refresh_timer.stop()
         self.counter_service.unsubscribe_changes(self._counter_change_callback)
         self.custom_variable_store.unsubscribe_changes(

@@ -158,7 +158,7 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
     try:
         exit_code = application.exec()
     finally:
-        window.profile_publication.finish_after_event_loop()
+        window.finish_profile_publication()
         if isinstance(preferences, GuardedHubPreferences):
             inventory = bound_inventory_for(window.data_root)
             if inventory is not None and inventory.recovery_required:

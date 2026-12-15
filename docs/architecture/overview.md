@@ -1939,6 +1939,12 @@ publication gate; failed replay blocks guarded readers until cold recovery.
 Editors adopt the same committed models and permits on Qt. Window close is
 deferred during publication, and direct Qt loop exit cannot release profile
 ownership early. Restore anchors after runtime shutdown and preference drain.
+Activity and stream-session stores retain pending observations without waiting
+on the publication gate from Qt. The direct-exit path drains the worker and
+delivers its completed cache handoff before any final observation flush.
+Automatic routine admission retains raw event context in the existing queue
+during publication; Variable materialization and Core If dependency reads
+resume after the worker settles and the caches are adopted.
 Viewer Merge anchors group memberships and management history together. The
 profile worker returns fresh permits; the GUI applies the merge to its live
 records once so observations received during publication are not discarded.

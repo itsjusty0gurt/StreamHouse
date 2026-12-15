@@ -66,6 +66,7 @@ class QueuedRoutine:
     routine_id: str
     routine_name: str
     trigger: TriggerEvent
+    capture_at_execution: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,9 +324,11 @@ class AutomationQueueManager:
         routine_id: str,
         routine_name: str,
         trigger: TriggerEvent,
+        *,
+        capture_at_execution: bool = False,
     ) -> QueueAddResult:
         with self._lock:
-            return self._enqueue(queue_id, routine_id, routine_name, trigger)
+            return self._enqueue(queue_id, routine_id, routine_name, trigger, capture_at_execution=capture_at_execution)
 
     def submit(
         self,
@@ -355,6 +358,8 @@ class AutomationQueueManager:
         routine_id: str,
         routine_name: str,
         trigger: TriggerEvent,
+        *,
+        capture_at_execution: bool = False,
     ) -> QueueAddResult:
         queue = self.store.resolve(queue_id)
         queue_id = queue.queue_id
@@ -390,6 +395,7 @@ class AutomationQueueManager:
             routine_id,
             routine_name,
             trigger,
+            capture_at_execution=capture_at_execution,
         )
         items.append(item)
         return QueueAddResult(True, item, f'Queued in "{queue.name}".')

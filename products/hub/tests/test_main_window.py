@@ -67,6 +67,7 @@ from products.hub.twitch.user_groups import (
 )
 from products.hub.twitch.activity_history import PersistedActivity
 from products.hub.automation.routines import RoutineStore
+from products.hub.automation.variable_registry import VariableRegistry
 from products.hub.counters.models import CounterDefinition
 from products.hub.automation.models import (
     DEFAULT_AUTOMATION_QUEUE_ID,
@@ -340,6 +341,8 @@ class MainWindowTests(unittest.TestCase):
     def test_fixture_destroys_closed_window_and_children_before_storage_cleanup(self) -> None:
         window = self.window
         account = window.twitch_account_page
+        account_network = account._network
+        raid_network = window.raid_page.network
         timer = window.chatter_history_save_timer
         destroyed = []
         window.destroyed.connect(lambda: destroyed.append(True))
@@ -350,6 +353,8 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(destroyed, [True])
         self.assertFalse(isValid(window))
         self.assertFalse(isValid(account))
+        self.assertFalse(isValid(account_network))
+        self.assertFalse(isValid(raid_network))
         self.assertFalse(isValid(timer))
         self.assertTrue(Path(self.twitch_command_directory.name).is_dir())
 
@@ -4063,8 +4068,10 @@ class MainWindowTests(unittest.TestCase):
         self.twitch_command_trigger_store.configure_default("uptime")
         started = Event()
         release = Event()
+        lookup_on_gui_thread = []
 
         def slow_stream_lookup():
+            lookup_on_gui_thread.append(QThread.isMainThread())
             started.set()
             release.wait(2)
             return None
@@ -4080,12 +4087,19 @@ class MainWindowTests(unittest.TestCase):
             broadcaster_user_id="1",
         )
 
-        before = monotonic()
-        self.assertTrue(self.window._handle_twitch_custom_command(incoming, False))
-        self.assertLess(monotonic() - before, 0.5)
-        self.assertTrue(started.wait(1))
-        release.set()
-        self.window.twitch_module.wait_for_commands(2_000)
+        # The uptime routine uses its own task outputs. Unrelated live
+        # providers snapshot disk-backed state before it reaches the lookup.
+        with patch.object(self.window.command_automation_service, "variable_registry", VariableRegistry()):
+            try:
+                before = monotonic()
+                self.assertTrue(self.window._handle_twitch_custom_command(incoming, False))
+                self.assertLess(monotonic() - before, 0.5)
+                self.assertTrue(started.wait(1))
+                self.assertEqual(lookup_on_gui_thread, [False])
+            finally:
+                release.set()
+                drained = self.window.twitch_module.wait_for_commands(2_000)
+            self.assertTrue(drained)
         self.application.processEvents()
 
         self.window.twitch_service.send_message.assert_called_once_with(

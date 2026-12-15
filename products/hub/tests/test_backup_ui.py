@@ -20,7 +20,9 @@ from products.hub.ui.backup_dialogs import (
     RestoreSelectionDialog,
 )
 from products.hub.ui.profile_publication import ProfilePublication
+from products.hub.twitch.activity_history import ActivityHistoryStore, PersistedActivity
 from products.hub.twitch.automation_triggers import TwitchEventTriggerStore
+from products.hub.twitch.session_history import StreamSessionStore, StreamSessionTracker
 from products.hub.automation.routines import RoutineStore
 from shared.streamhouse_runtime.json_store import guarded_publication
 
@@ -148,6 +150,69 @@ class BackupDialogTests(unittest.TestCase):
         self.assertEqual(evidence, [True], "A Twitch save held Qt until the publication worker released its gate")
         store.flush_deferred_first_message()
         self.assertTrue(store.first_message_state_path.is_file())
+
+    def test_activity_and_stream_session_observations_do_not_strand_close(self) -> None:
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            history = ActivityHistoryStore(root / "activity.json")
+            sessions = StreamSessionStore(root / "sessions.json")
+            history.load()
+            sessions.load()
+            owner = QObject()
+            loop = QEventLoop()
+            entered, close_seen = Event(), Event()
+            observed = []
+            publication = ProfilePublication(loop.quit, owner)
+            history.defer_save = sessions.defer_save = lambda: publication.busy
+            tracker = StreamSessionTracker(sessions)
+            first = PersistedActivity("Synthetic", "First", "#123456", "2026-12-13T00:00:00+00:00")
+            second = PersistedActivity("Synthetic", "Second", "#123456", "2026-12-13T00:00:01+00:00")
+
+            def worker():
+                with guarded_publication():
+                    entered.set()
+                    observed.append(close_seen.wait(2))
+
+            def incoming_observations():
+                QTimer.singleShot(0, loop, close_request)
+                history.add(first)
+                tracker.observe_stream({"started_at": first.occurred_at})
+                tracker.observe_message()
+                history.add(second)
+                tracker.observe_stream(None)
+
+            def close_request():
+                close_seen.set()
+                observed.append(publication.defer_close())
+                observed.append(not history.path.exists() and not sessions.path.exists())
+
+            self.assertTrue(publication.start(worker, lambda _: None, observed.append))
+            self.assertTrue(entered.wait(5))
+            QTimer.singleShot(0, loop, incoming_observations)
+            QTimer.singleShot(5000, loop, loop.quit)
+            loop.exec()
+            publication.finish_after_event_loop()
+            self.assertEqual(observed, [True, True, True])
+            history.flush_pending()
+            sessions.save()
+            self.assertEqual(history.load(), [second, first])
+            sessions.load()
+            self.assertIsNone(sessions.current)
+            self.assertEqual(sessions.sessions[0].messages, 1)
+
+    def test_direct_event_loop_exit_adopts_publication_before_final_save(self) -> None:
+        owner = QObject()
+        observed = []
+        publication = ProfilePublication(lambda: observed.append("close"), owner)
+        self.assertTrue(publication.start(
+            lambda: "committed generation", lambda _: self.fail("UI completion after exit"),
+            self.fail, adopt=observed.append,
+        ))
+        publication.finish_after_event_loop()
+        self.assertEqual(observed, ["committed generation"])
+        self.assertFalse(publication.busy)
 
 
 if __name__ == "__main__":

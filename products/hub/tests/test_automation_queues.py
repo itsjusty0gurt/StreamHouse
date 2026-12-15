@@ -422,6 +422,35 @@ class AutomationQueueTests(unittest.TestCase):
         self.assertEqual(self.capture.users, ["First", "Second"])
         self.assertEqual(self.manager.count(queue.queue_id), 0)
 
+    def test_publication_defers_store_backed_context_and_execution(self) -> None:
+        publishing = True
+        captured = []
+        queue = self.queue_store.add("Alerts")
+        self.add_queued_routine(queue.queue_id)
+        service = AutomationService(
+            self.routine_store, self.registry, queue_manager=self.manager,
+            defer_profile_reads=lambda: publishing,
+        )
+        materialize = service._prepare_trigger
+
+        def prepare(trigger):
+            self.assertFalse(publishing, "A trigger tried to read profile data while publishing")
+            captured.append(trigger.event_id)
+            return materialize(trigger)
+
+        with patch.object(service, "_prepare_trigger", side_effect=prepare):
+            first, second = self.event("First"), self.event("Second")
+            self.assertTrue(service.publish_trigger(first).succeeded)
+            self.assertTrue(service.publish_trigger(second, defer=True).succeeded)
+            self.assertEqual(service.process_queues(), ())
+            self.assertEqual(captured, [])
+            self.assertEqual(self.manager.count(queue.queue_id), 2)
+            publishing = False
+            service.process_queues()
+            service.process_queues()
+        self.assertEqual(captured, [first.event_id, second.event_id])
+        self.assertEqual(self.capture.users, ["First", "Second"])
+
     def test_ignore_duplicate_policy_keeps_one_pending_copy(self) -> None:
         queue = self.queue_store.add("Chat", duplicate_policy="ignore")
         self.queue_store.update(queue.queue_id, paused=True)

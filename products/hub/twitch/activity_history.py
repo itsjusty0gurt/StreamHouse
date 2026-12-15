@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,10 +72,13 @@ class ActivityHistoryStore:
         self.path = path or user_data_root() / "memory" / "twitch_activity.json"
         self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.entries: list[PersistedActivity] = []
+        self.defer_save: Callable[[], bool] = lambda: False
+        self.dirty = False
 
     def load(self) -> list[PersistedActivity]:
         entries = self._storage.load() or []
         self.entries = entries
+        self.dirty = False
         return list(entries)
 
     def _parse_payload(self, values: object) -> list[PersistedActivity]:
@@ -105,6 +109,7 @@ class ActivityHistoryStore:
     def add(self, entry: PersistedActivity) -> None:
         self.entries.insert(0, entry)
         del self.entries[self.LIMIT :]
+        self.dirty = True
         self.save()
 
     def delete_user(self, user_id: str) -> int:
@@ -118,6 +123,7 @@ class ActivityHistoryStore:
         removed = len(self.entries) - len(retained)
         if removed:
             self.entries[:] = retained
+            self.dirty = True
             self.save()
         return removed
 
@@ -140,8 +146,16 @@ class ActivityHistoryStore:
         return self.WEEK_MS
 
     def save(self) -> None:
+        if self.defer_save():
+            self.dirty = True
+            return
         payload = {
             "version": self.VERSION,
             "events": [asdict(entry) for entry in self.entries],
         }
         self._storage.save(payload)
+        self.dirty = False
+
+    def flush_pending(self) -> None:
+        if self.dirty:
+            self.save()

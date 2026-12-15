@@ -805,6 +805,51 @@ def test_provider_cache_handoff_carries_models_and_write_permits(profile):
             assert RoutineStore(routines.path).load()[0].trigger_ids == (trigger.trigger_id,)
 
 
+def test_main_window_registers_modules_on_a_protected_profile(profile):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    from products.hub.modules.bootstrap import create_bundled_module_registry
+    from products.hub.ui.main_window import MainWindow
+
+    application = QApplication.instance() or QApplication([])
+    with HubInstanceLock(profile) as lock:
+        inventory = compatibility.admit_profile(profile, profile.parent / "legacy", False, recovery_lock=lock)
+        with bind_data_profile(profile), bind_store_inventory(inventory):
+            modules = create_bundled_module_registry()
+            window = MainWindow(data_root=profile, module_registry=modules, auto_upgrade_permissions=False)
+            try:
+                assert window.twitch_module._context.profile_publication is window.profile_publication
+                assert not window.profile_publication.busy
+                assert window.close()
+                assert window.persistence_shutdown_ok
+            finally:
+                window.deleteLater()
+                QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+                application.processEvents()
+
+
+def test_deferred_activity_flush_refuses_a_changed_generation(profile):
+    from products.hub.twitch.activity_history import ActivityHistoryStore, PersistedActivity
+
+    with HubInstanceLock(profile) as lock:
+        inventory = compatibility.admit_profile(profile, profile.parent / "legacy", False, recovery_lock=lock)
+        with bind_data_profile(profile), bind_store_inventory(inventory):
+            live = ActivityHistoryStore(profile / "memory/twitch_activity.json")
+            live.load()
+            live.defer_save = lambda: True
+            live.add(PersistedActivity("Synthetic", "Pending", "#123456", "2026-12-13T00:00:00+00:00"))
+            assert not live.path.exists()
+            newer = ActivityHistoryStore(live.path)
+            newer.load()
+            newer.add(PersistedActivity("Synthetic", "Newer", "#123456", "2026-12-13T00:00:01+00:00"))
+            expected = live.path.read_bytes()
+            live.defer_save = lambda: False
+            with pytest.raises(OSError, match="Reload"):
+                live.flush_pending()
+            assert live.path.read_bytes() == expected
+            assert live.dirty and live.entries[0].text == "Pending"
+
+
 def test_provider_edit_rejects_the_editors_prior_generation(profile):
     from products.hub.automation.core_triggers import CoreTriggerStore
     from products.hub.automation.routines import RoutineStore
