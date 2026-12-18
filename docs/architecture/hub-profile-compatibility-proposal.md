@@ -213,6 +213,48 @@ the repository test runner. The driver requires an explicit disposable root
 marker and synthetic Windows settings namespace; it is not a development or
 release build of Hub.
 
+### Pass 4 Windows installation qualification
+
+Keep three checks distinct: running owners extracted from published packages,
+running the current portable Hub, and exercising actual Windows installations.
+The first two do not qualify installer replacement, shell shortcuts, or
+uninstall. `LOCALAPPDATA` and `/DIR` overrides do not isolate native QSettings,
+installer registration, Start Menu changes, or Restart Manager from the host.
+Run the installed matrix in a disposable Windows guest with a fresh Windows
+identity, no real tokens or user data, and no production profile mounted.
+
+For each of `0.1.0`, `0.2.0-alpha`, `0.2.1-alpha`, and `0.3.0-alpha`:
+
+1. Restore the guest baseline and verify the public installer's published
+   SHA-256. Install it and launch through its actual shortcut. Seed synthetic
+   data and protected per-role credentials under the guest identity; record
+   the original profile, preference and backup generations without recording
+   secret values. Do not authenticate or send provider traffic.
+2. Build the candidate in that guest from the qualification commit using the
+   release packaging mode (no development display marker) and the existing
+   installer definition, without publishing it. Upgrade the installed copy
+   and launch from the registered shortcut. Confirm automatic import into
+   the separate default namespace, original profile preservation, stable
+   links and observed behavior, private preferences, and same-identity
+   credential restoration. Repeat launch; neither the import nor any deleted
+   or signed-out legacy state should recur.
+3. Test an ordinary legacy portable launch and an actual downgrade install
+   as separate guest snapshot branches. Verify which executable the shortcut
+   starts and which data and preference paths it touches. After a synthetic
+   legacy write, compare the migrated profile and its backups byte-for-byte.
+   Reinstall the candidate and verify it reopens the same profile. Record
+   whether downgrade is refused or permitted with legacy-only access; do
+   not infer executable replacement rules from namespace isolation.
+4. Verify uninstall and subsequent reinstall preserve both profile roots.
+   Separately interrupt first-launch publication and confirm a restart either
+   completes the anchored import or blocks with evidence intact. Forced
+   process interruption does not qualify physical power-loss durability.
+
+Do not point an old executable at the new profile and count that as a safe
+downgrade. An old same-user binary deliberately redirected by an explicit root
+override is outside the namespace guarantee. Same-user DPAPI continuity is
+not a guarantee of moving credentials to another Windows user or machine.
+
 ### Recovery evidence retention and cleanup contract
 
 - **Pending:** retain the exact anchored journal or migration candidate and its

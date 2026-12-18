@@ -147,27 +147,40 @@ def test_incompatible_or_failed_preflight_leaves_primary_and_backup_bytes(roots,
     assert _snapshot(root) == before
 
 
-def test_packaged_public_legacy_resolver_cannot_find_new_default(roots):
+@pytest.mark.parametrize(("release_directory", "released_version"), [
+    ("0.1.0", "0.1.0"),
+    ("0.2.0", "0.2.0-alpha"),
+    ("0.2.1", "0.2.1-alpha"),
+    ("0.3.0", "0.3.0-alpha"),
+])
+def test_packaged_public_legacy_resolver_cannot_find_new_default(roots, release_directory, released_version):
     # Execute only the released resolver from its actual Windows package. The
     # old GUI would unconditionally open the real user's native QSettings.
-    exe = os.environ.get("STREAMHOUSE_LEGACY_TEST_EXE")
-    if not exe:
-        pytest.skip("Set STREAMHOUSE_LEGACY_TEST_EXE to the released 0.2.1-alpha package")
+    artifacts = os.environ.get("STREAMHOUSE_RELEASED_ALPHA_EXES")
+    if not artifacts:
+        pytest.skip("Set STREAMHOUSE_RELEASED_ALPHA_EXES to verified extracted release artifacts")
+    exe = Path(artifacts) / release_directory / "StreamhouseHub.exe"
     from PyInstaller.archive.readers import CArchiveReader
 
     pyz = CArchiveReader(exe).open_embedded_archive("PYZ.pyz")
     version_module = ModuleType("released_version")
-    exec(pyz.extract("products.hub.version"), version_module.__dict__)
-    assert version_module.HUB_VERSION == "0.2.1-alpha"
+    if release_directory == "0.1.0":
+        exec(pyz.extract("shared.streamhouse_runtime.version"), version_module.__dict__)
+        assert version_module.VERSION == released_version
+    else:
+        exec(pyz.extract("products.hub.version"), version_module.__dict__)
+        assert version_module.HUB_VERSION == released_version
     name = "shared.streamhouse_runtime.paths"
     legacy_module = ModuleType(name)
     exec(pyz.extract(name), legacy_module.__dict__)
     root, legacy, is_default = roots
     admit_profile(root, legacy, is_default)
+    (root / "hub-ui.ini").write_bytes(b"[General]\nfixture=private\n")
     before = _snapshot(root)
     with bind_data_profile(root):
-        assert legacy_module.user_data_root().resolve() == legacy
-        (legacy / "legacy-test").write_bytes(b"disposable legacy write")
+        legacy_target = legacy_module.user_data_root().resolve()
+        assert legacy_target == legacy
+        (legacy_target / "legacy-test").write_bytes(b"disposable legacy write")
     assert _snapshot(root) == before
 
 

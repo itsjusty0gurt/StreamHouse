@@ -51,6 +51,59 @@
 
 ## Active development focus
 
+**Core Data Integrity Pass 4 — installed qualification accepted from `c7100580`.**
+Focused qualification passed **136 tests and 3 subtests** using all four
+released Windows executable payloads and a newly frozen migration driver.
+Each released payload generated disposable input using its bundled owners;
+the current migrator preserved the original bytes, stable routine/trigger
+links, Counter and Variable values, native preference projection, and
+same-Windows-identity DPAPI credentials by role. Historical archives were
+restored without credentials. The Alpha 0.1 explicit Viewers behavior
+retained its regular-classification suppression. Frozen startup covered
+one-time import for all four versions, process interruption before and
+after destination activation, and refusal to reimport a missing completed
+destination. These scenarios did not authenticate or exercise live tokens.
+
+Each actual released resolver chose the legacy root and a synthetic write
+there left the distinct current profile, including private preferences,
+unchanged. The isolated, accepted Pass 3D GUI package matched the current
+runtime and repeated **two packaged cases / five launches** on disposable
+profiles, including Restore and routine transfer interruption recovery and
+clean shutdown. Neither test executes a released installer, legacy GUI,
+or an installed shell shortcut.
+
+The full, unpartitioned gate with the release fixtures and frozen migration
+driver passed **2,193 tests and 576 subtests**, exit 0 in 19:25, with no
+failures, errors, skips, or native exits. Python compilation and
+`git diff --check` passed. Run records: `.test-tmp/p4-qual/`.
+
+The previously blocked installed matrix passed in four fresh, offline
+Windows Sandbox guests after approved Sandbox enablement and a host restart.
+All four published installers matched their saved checksums and launched
+through their registered Start Menu shortcuts. The candidate installer was
+compiled in Sandbox with signed Inno Setup 6.7.4, using the release-mode
+Hub bundle from isolated `c7100580` sources. The candidate executable hash
+verified replacement at the installed shortcut target even for `0.3.0-alpha`,
+whose displayed version matches the candidate. All four upgrades opened the
+separate current profile without changing the legacy source. Synthetic
+broadcaster and bot DPAPI bytes were unchanged and each role decrypted under
+the guest identity. All four installed downgrades launched the corresponding
+older executable without changing the current profile snapshot. Candidate
+reinstall and uninstall preserved both profile trees; uninstall removed the
+app and shortcut, and a subsequent reinstall launched cleanly. No installer,
+profile, or shortcut changes were applied to the host Hub.
+
+Installer SHA-256:
+`d35e68138a815f111024acffb15e8e1553b2e968e643528ffe945f40c1a7fcb1`.
+Local guest logs and receipts: `.test-tmp/p4-qual/guest-results/`.
+Installed smoke checks complement, but do not replace, the richer
+artifact-backed data/behavior and interruption checks above. Separate
+legacy portable coverage was resolver-level, not four additional GUI runs.
+These results do not qualify physical power loss, deliberately overriding
+an old executable into the current root, cross-user DPAPI portability,
+or live credentials. The historical native-access-violation cause remains
+unresolved. Pass 4 is not merged into `develop`.
+
 **Core Data Integrity Pass 3D — accepted on the Pass 3 branch.** The final
 candidate passed one uninterrupted full regression gate: **2,190 tests and
 576 subtests**, exit 0, with no failures, errors, skips, or native exits.
