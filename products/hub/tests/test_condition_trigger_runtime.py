@@ -88,6 +88,32 @@ def _condition(name="custom.mode", right="LIVE"):
     }
 
 
+def test_publication_retains_pending_variable_changes_without_reading(harness, monkeypatch):
+    routines, store, _registry, provider, events, runtime = harness
+    routine = routines.add("Profile-safe condition")
+    store.add_if(
+        routine.routine_id, condition_join="and", conditions=[_condition()], firing_mode="becomes_true",
+    )
+    publishing = True
+    resolve = provider.resolve
+
+    def check(name, context):
+        assert not publishing, "A condition tried to read profile state during publication"
+        return resolve(name, context)
+
+    monkeypatch.setattr(runtime, "_defer_profile_reads", lambda: publishing)
+    monkeypatch.setattr(provider, "resolve", check)
+    provider.values["custom.mode"] = "LIVE"
+    runtime._collect_changes(frozenset({"custom.mode"}))
+    runtime._process_pending_changes()
+    assert not events
+    publishing = False
+    runtime.resume_profile_reads()
+    _app().processEvents()
+    assert len(events) == 1
+    assert events[0][0].context["core.if.result"] == "true"
+
+
 @pytest.mark.parametrize(
     ("mode", "first", "second", "expected"),
     (

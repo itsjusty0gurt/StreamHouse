@@ -77,7 +77,7 @@ class ChatterHistoryStoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsupported schema"):
                 ChatterHistoryStore(path).load()
 
-    def test_old_memory_shape_is_discarded_not_normalized(self) -> None:
+    def test_old_memory_shape_is_rejected_and_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "chatters.json"
             path.write_text(
@@ -107,10 +107,12 @@ class ChatterHistoryStoreTests(unittest.TestCase):
             )
 
             store = ChatterHistoryStore(path)
+            before = path.read_bytes()
             with self.assertRaises(JsonStoreCorruptionError):
                 store.load()
             self.assertEqual(store.records, {})
-            self.assertEqual(len(list((path.parent / "corrupt").glob("chatters-*.json"))), 1)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse((path.parent / "corrupt").exists())
 
     def test_bot_identity_persists(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -199,10 +201,12 @@ class ChatterHistoryStoreTests(unittest.TestCase):
             )
 
             store = ChatterHistoryStore(path)
+            before = path.read_bytes()
             with self.assertRaises(JsonStoreCorruptionError):
                 store.load()
             self.assertEqual(store.records, {})
-            self.assertEqual(len(list((path.parent / "corrupt").glob("chatters-*.json"))), 1)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse((path.parent / "corrupt").exists())
 
     def test_snapshot_persists_all_observed_roles(self) -> None:
         store = ChatterHistoryStore(Path("unused.json"))

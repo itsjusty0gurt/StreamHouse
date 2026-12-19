@@ -146,9 +146,10 @@ class CounterDefinitionDialog(QDialog):
 class CountersPage(QWidget):
     counters_changed = Signal()
 
-    def __init__(self, service: CounterService, stream_id_provider: Callable[[], str], routine_store=None, parent: QWidget | None = None) -> None:
+    def __init__(self, service: CounterService, stream_id_provider: Callable[[], str], routine_store=None, parent: QWidget | None = None, *, publication=None) -> None:
         super().__init__(parent)
         self.service = service; self.stream_id_provider = stream_id_provider; self.routine_store = routine_store
+        self._publication = publication
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 10, 12, 12)
         content = QWidget()
@@ -338,6 +339,15 @@ class CountersPage(QWidget):
     def _create(self) -> None:
         dialog = CounterDefinitionDialog(self.service, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            if self._publication is not None:
+                definition = dialog.values()
+                self._publish_counter_edit(
+                    "Could Not Create Counter",
+                    lambda: self.service.store.reserve_create(definition, apply_now=True),
+                    definition.counter_id,
+                    select=True,
+                )
+                return
             try: definition = self.service.create_counter(dialog.values())
             except (OSError, ValueError) as error: QMessageBox.critical(self, "Could Not Create Counter", str(error)); return
             self.counters_changed.emit(); self.refresh(); self._select_counter(definition.counter_id)
@@ -444,5 +454,35 @@ class CountersPage(QWidget):
         definition = self._definition()
         if not definition: return
         text = "Delete this counter definition, its named JSON file, and all shared/per-viewer values? General viewer profiles, other counters, commands, Twitch data, and routines are not deleted. Referencing tasks will show Missing Counter."
+        if self._publication is not None:
+            text += " The removed definition and value files are kept in a local recovery copy."
         if QMessageBox.warning(self, "Delete Counter", text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
+            if self._publication is not None:
+                self._publish_counter_edit(
+                    "Could Not Delete Counter",
+                    lambda: self.service.store.reserve_delete(definition.counter_id, apply_now=True),
+                    definition.counter_id,
+                )
+                return
             self.service.delete_counter(definition.counter_id); self.counters_changed.emit(); self.refresh()
+
+    def _publish_counter_edit(self, title, operation, counter_id: str, *, select: bool = False) -> None:
+        def failed(message: str) -> None:
+            self.setEnabled(True)
+            QMessageBox.critical(self, title, message)
+
+        def completed(changed: bool) -> None:
+            if not changed:
+                failed("The Counter was not changed. Refresh and try again.")
+                return
+            self.service.notify_saved_counter(counter_id)
+            self.refresh()
+            if select:
+                self._select_counter(counter_id)
+            self.counters_changed.emit()
+            self.setEnabled(True)
+
+        if self._publication.start(operation, completed, failed):
+            self.setEnabled(False)
+        else:
+            QMessageBox.warning(self, title, "Another profile change is still in progress.")

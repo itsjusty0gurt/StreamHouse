@@ -24,9 +24,10 @@ from products.hub.ui.page_header import PageHeader
 class ObsModulePage(QWidget):
     """OBS-owned status, connection, and Automation defaults surface."""
 
-    def __init__(self, module, parent: QWidget | None = None) -> None:
+    def __init__(self, module, parent: QWidget | None = None, *, publication=None) -> None:
         super().__init__(parent)
         self.module = module
+        self._publication = publication
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -125,6 +126,9 @@ class ObsModulePage(QWidget):
 
     def _save(self) -> bool:
         self._save_timer.stop()
+        if self._publication is not None:
+            self._publish_connection(connect=False)
+            return False
         try:
             self.module.save_connection(self._config(), self.password_edit.text())
         except (OSError, ValueError) as error:
@@ -133,8 +137,32 @@ class ObsModulePage(QWidget):
         return True
 
     def _connect(self) -> None:
+        if self._publication is not None:
+            self._save_timer.stop()
+            self._publish_connection(connect=True)
+            return
         if self._save():
             self.module.service.connect()
+
+    def _publish_connection(self, *, connect: bool) -> None:
+        config, password, store = self._config(), self.password_edit.text(), self.module.config_store
+
+        def failed(message: str) -> None:
+            self.setEnabled(True)
+            self.status_label.setText(f"Could not save: {message}")
+
+        def completed(_changed: bool) -> None:
+            self.module.apply_saved_connection(config, password)
+            self.setEnabled(True)
+            if connect:
+                self.module.service.connect()
+
+        if self._publication.start(lambda: store.reserve_save(config, password, apply_now=True), completed, failed):
+            self.setEnabled(False)
+        elif not connect:
+            self.status_label.setText("Profile is busy. Changes are unsaved; select Connect to apply them.")
+        else:
+            self.status_label.setText("Profile is busy. Try Connect again after the current save completes.")
 
     @Slot(object, object)
     def _status_changed(self, state: ObsConnectionState, detail: str) -> None:

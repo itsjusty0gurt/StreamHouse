@@ -1050,6 +1050,9 @@ class LiveWorkspace(QWidget):
             return False
         restored = self.host.restoreState(state, self.STATE_VERSION)
         if not restored:
+            block_writes = getattr(self.settings, "block_writes", None)
+            if callable(block_writes):
+                block_writes()
             self._defer_default_layout_until_shown()
         return restored
 

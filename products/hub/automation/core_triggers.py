@@ -17,9 +17,9 @@ from products.hub.automation.conditions import (
 )
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    JsonDependencyMismatch,
+    JsonMigrationRequired,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -135,7 +135,10 @@ class CoreTriggerStore:
         self.routine_store = routine_store or RoutineStore()
         self.triggers: list[CoreAutomationTrigger] = []
         self._change_subscribers: list[Callable[[], None]] = []
-        self._loaded_version = self.VERSION
+        self._storage = GuardedJsonStore(
+            self.path, self._parse_payload,
+            backup_parser=lambda value: self._parse_payload(value, check_links=False),
+        )
 
     def subscribe_changes(self, callback: Callable[[], None]) -> None:
         if callback not in self._change_subscribers:
@@ -150,18 +153,10 @@ class CoreTriggerStore:
             callback()
 
     def load(self) -> list[CoreAutomationTrigger]:
-        if not self.routine_store.routines and self.routine_store.path.exists():
-            self.routine_store.load()
-        if not json_store_exists(self.path):
-            self.triggers = []
-            return []
-        loaded = load_validated_json(self.path, self._parse_payload)
-        self.triggers = loaded
-        if self._loaded_version == self.LEGACY_VERSION:
-            self.save()
-        return list(loaded)
+        self.triggers = self._storage.load() or []
+        return list(self.triggers)
 
-    def _parse_payload(self, payload: object) -> list[CoreAutomationTrigger]:
+    def _parse_payload(self, payload: object, *, check_links: bool = True) -> list[CoreAutomationTrigger]:
         if not isinstance(payload, dict):
             raise ValueError("Core triggers must contain a JSON object.")
         version = payload.get("version")
@@ -173,7 +168,8 @@ class CoreTriggerStore:
                 "Unsupported Core trigger version "
                 f"{version}; expected {self.LEGACY_VERSION} or {self.VERSION}."
             )
-        self._loaded_version = version
+        if version == self.LEGACY_VERSION and check_links:
+            raise JsonMigrationRequired("Core triggers require staged migration.")
         values = payload.get("triggers", [])
         if not isinstance(values, list):
             raise ValueError("Core triggers must contain a trigger list.")
@@ -181,20 +177,22 @@ class CoreTriggerStore:
         for value in values:
             if not isinstance(value, dict):
                 raise ValueError("Every Core trigger must be a JSON object.")
+            if value.get("event_type") not in CORE_TRIGGER_TYPES:
+                raise UnsupportedJsonSchemaError("Unsupported Core trigger event.")
             try:
                 trigger = CoreAutomationTrigger.from_dict(value)
                 self._validate(trigger)
-                routine = self.routine_store.get(trigger.routine_id)
-                if routine is None or trigger.trigger_id not in routine.trigger_ids:
-                    raise ValueError("Core trigger has no linked routine.")
             except (TypeError, ValueError) as error:
                 raise ValueError("Core trigger data contains an invalid trigger.") from error
+            if check_links:
+                routine = self.routine_store.get(trigger.routine_id)
+                if routine is None or trigger.trigger_id not in routine.trigger_ids:
+                    raise JsonDependencyMismatch("Core trigger has no linked routine.")
             loaded.append(trigger)
         return loaded
 
     def save(self) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {
                 "version": self.VERSION,
                 "triggers": [
@@ -240,6 +238,7 @@ class CoreTriggerStore:
         self._validate(trigger)
         if self.routine_store.get(routine_id) is None:
             raise ValueError("The selected routine no longer exists.")
+        self._storage.require_current()
         self.routine_store.link_trigger(routine_id, trigger.trigger_id)
         self.triggers.append(trigger)
         try:
@@ -313,6 +312,7 @@ class CoreTriggerStore:
         trigger = self.get(trigger_id)
         if trigger is None:
             return False
+        self._storage.require_current()
         self.routine_store.unlink_trigger(trigger.routine_id, trigger.trigger_id)
         self.triggers.remove(trigger)
         try:

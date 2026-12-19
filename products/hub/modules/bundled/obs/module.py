@@ -28,7 +28,7 @@ from products.hub.obs_service.service import ObsWebSocketService
 from products.hub.obs_service.tasks import OBS_TASK_LABELS, register_obs_tasks
 from products.hub.obs_service.triggers import OBS_TRIGGER_TYPES, ObsTriggerStore
 from products.hub.core.events import Events
-from shared.streamhouse_runtime.json_store import json_store_exists, load_validated_json
+from shared.streamhouse_runtime.json_store import json_store_exists
 from shared.streamhouse_runtime.logger import Logger
 
 
@@ -77,11 +77,7 @@ class ObsModule:
             data_root / "obs" / "triggers.json",
             routine_store,
         )
-        try:
-            self.trigger_store.load()
-        except (OSError, TypeError, ValueError) as error:
-            self.trigger_store.triggers = []
-            Logger.warning(f"Could not load OBS automation triggers: {error}", source="OBS")
+        self.trigger_store.load()
 
         register_obs_tasks(context.tasks, self.service, context.actions)
         context.tasks.register_provider_availability(
@@ -205,6 +201,9 @@ class ObsModule:
         if self.config_store is None:
             raise RuntimeError("OBS configuration is unavailable.")
         self.config_store.save(config, password)
+        self.apply_saved_connection(config, password)
+
+    def apply_saved_connection(self, config: ObsConnectionConfig, password: str) -> None:
         self._config = config
         self._password = password
         self.service.configure(
@@ -218,7 +217,8 @@ class ObsModule:
     def _create_page(self, parent: object) -> object:
         from products.hub.modules.bundled.obs.page import ObsModulePage
 
-        return ObsModulePage(self, parent)  # type: ignore[arg-type]
+        publication = self._context.profile_publication if self._context is not None else None
+        return ObsModulePage(self, parent, publication=publication)  # type: ignore[arg-type]
 
     def _state_changed(self, state: object, _detail: str) -> None:
         context = self._context
@@ -364,11 +364,7 @@ class ObsModule:
 
     def _backup_export(self, project_root: object) -> Mapping[str, object]:
         path = Path(project_root) / "obs" / "connection.json"
-        config = (
-            load_validated_json(path, ObsConfigStore._parse_payload)
-            if json_store_exists(path)
-            else ObsConnectionConfig()
-        )
+        config = ObsConfigStore(path).load_config()
         return {"version": 1, **asdict(config)}
 
     @staticmethod

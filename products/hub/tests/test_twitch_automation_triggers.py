@@ -238,6 +238,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         trigger = self.store.add(routine.routine_id, "channel.follow")
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         saved = loaded.load()[0]
 
@@ -260,6 +261,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         )
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         loaded.load()
         payload = json.loads(self.store.path.read_text(encoding="utf-8"))
@@ -449,6 +451,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         self.assertEqual(result[0].context["event.resolution_text"], "Welcome back")
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         saved = loaded.load()[0]
         self.assertEqual(saved.trigger_id, trigger.trigger_id)
@@ -475,6 +478,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
             created[event_type] = trigger.trigger_id
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         saved = {trigger.event_type: trigger for trigger in loaded.load()}
 
@@ -756,6 +760,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
             enabled=True,
         )
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         loaded.load()
 
@@ -802,6 +807,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         self.assertEqual(matches[0].context["raid.viewers"], "42")
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         loaded.load()
         self.assertEqual(
@@ -1002,6 +1008,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
 
         self.assertTrue(self.store.set_first_message_triggers_enabled(True))
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(self.store.path, loaded_routines)
         loaded.load()
         self.assertEqual(loaded.first_message_trigger_counts(), (2, 2))
@@ -1250,6 +1257,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         )
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded_store = TwitchEventTriggerStore(
             self.store.path,
             loaded_routines,
@@ -1306,7 +1314,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
             1,
         )
 
-    def test_invalid_first_message_state_resets_without_losing_triggers(self) -> None:
+    def test_invalid_first_message_state_blocks_writes_without_losing_triggers(self) -> None:
         routine = self.routines.add("Welcome viewers")
         trigger = self.store.add(
             routine.routine_id,
@@ -1332,10 +1340,14 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
                     self.routines,
                     self.store.first_message_state_path,
                 )
-                loaded.load()
-                self.assertIsNotNone(loaded.get(trigger.trigger_id))
-                self.assertEqual(loaded._stream_key, "")
-                self.assertEqual(loaded._first_message_seen, {})
+                paths = (self.store.path, self.store.first_message_state_path, self.routines.path)
+                before = [path.read_bytes() for path in paths]
+                with self.assertRaises(ValueError):
+                    loaded.load()
+                with self.assertRaises(OSError):
+                    loaded.save()
+                self.assertEqual([path.read_bytes() for path in paths], before)
+                self.assertIn(trigger.trigger_id, self.routines.get(routine.routine_id).trigger_ids)
 
     def test_active_raid_suppression_survives_same_stream_restart(self) -> None:
         clock = [0.0]
@@ -1363,6 +1375,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         )
 
         loaded_routines = RoutineStore(self.routines.path)
+        loaded_routines.load()
         loaded = TwitchEventTriggerStore(
             self.store.path,
             loaded_routines,
@@ -1680,7 +1693,7 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unsupported Twitch event"):
                     self.store.load()
 
-    def test_obsolete_schema_reset_writes_current_schema_and_removes_only_its_links(
+    def test_obsolete_schema_blocks_writes_and_keeps_all_routine_links(
         self,
     ) -> None:
         routine = self.routines.add("Follow")
@@ -1703,33 +1716,19 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+        before = self.store.path.read_bytes()
         with self.assertRaisesRegex(ValueError, "Unsupported Twitch event"):
             self.store.load()
-        removed = self.store.reset_obsolete_schema()
-
-        payload = json.loads(self.store.path.read_text(encoding="utf-8"))
-        recovery = json.loads(
-            self.store.path.with_suffix(".json.bak").read_text(encoding="utf-8")
-        )
-        self.assertEqual(removed, 1)
-        self.assertEqual(payload["version"], self.store.VERSION)
-        self.assertEqual(recovery["version"], self.store.VERSION)
-        self.assertEqual(payload["triggers"], [])
-        self.assertEqual(
-            payload["first_message"],
-            {
-                "raid_suppression_enabled": True,
-                "raid_suppression_minutes": 3,
-            },
-        )
+        with self.assertRaises(OSError):
+            self.store.add(routine.routine_id, "channel.follow")
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertFalse(self.store.path.with_suffix(".json.bak").exists())
         self.assertEqual(
             self.routines.get(routine.routine_id).trigger_ids,
-            ("other-current-trigger",),
+            ("other-current-trigger", obsolete_trigger_id),
         )
-        reloaded = TwitchEventTriggerStore(self.store.path, self.routines)
-        self.assertEqual(reloaded.load(), [])
 
-    def test_obsolete_schema_reset_rolls_back_if_routine_cleanup_fails(self) -> None:
+    def test_unsupported_store_cannot_save_without_loading(self) -> None:
         routine = self.routines.add("Follow")
         obsolete_trigger_id = "obsolete-twitch-trigger"
         self.routines.link_trigger(routine.routine_id, obsolete_trigger_id)
@@ -1751,13 +1750,8 @@ class TwitchEventTriggerStoreTests(unittest.TestCase):
         trigger_before = self.store.path.read_bytes()
         routines_before = self.routines.path.read_bytes()
 
-        with patch.object(
-            self.routines,
-            "remove_trigger_references",
-            side_effect=OSError("disk unavailable"),
-        ):
-            with self.assertRaisesRegex(OSError, "disk unavailable"):
-                self.store.reset_obsolete_schema()
+        with self.assertRaises(OSError):
+            self.store.save()
 
         self.assertEqual(self.store.path.read_bytes(), trigger_before)
         self.assertEqual(self.routines.path.read_bytes(), routines_before)

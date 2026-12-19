@@ -13,9 +13,9 @@ from PySide6.QtCore import QObject, Signal
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    guarded_pair_publication,
+    guarded_publication,
 )
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.paths import user_data_root
@@ -74,15 +74,16 @@ class SoundboardRelayConfigStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "twitch" / "soundboard-relay.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.secret_store = SecretStore(
             self.path.with_name("soundboard-relay-key.dat"),
             "Streamhouse soundboard relay key",
         )
 
     def load(self) -> tuple[SoundboardRelayConfig, str]:
-        config = SoundboardRelayConfig()
-        if json_store_exists(self.path):
-            config = load_validated_json(self.path, self._parse_payload)
+        with guarded_publication():
+            config = self.load_config()
+            secret = self.secret_store.load()
         # Hub owns only the relay base URL and its per-channel encrypted key.
         # Hosted relay server keys/database environment values are deliberately
         # not read into the Hub process.
@@ -111,7 +112,11 @@ class SoundboardRelayConfigStore:
                 f"remove_after={RELAY_COMPATIBILITY_REMOVE_AFTER}",
             )
         config.url = selection.value.rstrip("/")[:500]
-        return config, self.secret_store.load()
+        return config, secret
+
+    def load_config(self) -> SoundboardRelayConfig:
+        with guarded_publication():
+            return self._storage.load() or SoundboardRelayConfig()
 
     def _parse_payload(self, payload: object) -> SoundboardRelayConfig:
         if not isinstance(payload, dict):
@@ -122,12 +127,32 @@ class SoundboardRelayConfigStore:
                 f"Unsupported soundboard relay settings version {version}; "
                 f"expected {self.VERSION}."
             )
-        return SoundboardRelayConfig.from_dict(payload)
+        url = payload.get("url")
+        channel_id = payload.get("channel_id")
+        auto_connect = payload.get("auto_connect", False)
+        if (
+            not isinstance(url, str) or not url or len(url) > 500
+            or not isinstance(channel_id, str) or len(channel_id) > 50
+            or type(auto_connect) is not bool
+        ):
+            raise ValueError("Invalid soundboard relay settings.")
+        config = SoundboardRelayConfig(url, channel_id, auto_connect)
+        config.validate()
+        return config
 
     def save(self, config: SoundboardRelayConfig, key: str) -> None:
         config.validate()
-        atomic_write_json(self.path, {"version": self.VERSION, **asdict(config)})
-        self.secret_store.save(key.strip())
+        with guarded_pair_publication():
+            self._storage.require_current()
+            self.secret_store.require_current()
+            self._storage.save({"version": self.VERSION, **asdict(config)})
+            self.secret_store.save(key.strip())
+
+    def reserve_save(self, config: SoundboardRelayConfig, key: str, *, apply_now: bool = False) -> bool:
+        config.validate()
+        return self.secret_store.reserve_with_configuration(
+            self._storage, {"version": self.VERSION, **asdict(config)}, key.strip(), apply_now=apply_now,
+        )
 
 
 class SoundboardRelayClient(QObject):

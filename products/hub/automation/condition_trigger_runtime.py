@@ -30,11 +30,15 @@ class CoreIfTriggerRuntime(QObject):
         variables: VariableRegistry,
         fire: Callable[[TriggerEvent, str], None],
         parent: QObject | None = None,
+        *,
+        defer_profile_reads: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self.store = store
         self.variables = variables
         self.fire = fire
+        self._defer_profile_reads = defer_profile_reads or (lambda: False)
+        self._synchronize_pending = False
         self._states: dict[str, bool] = {}
         self._signatures: dict[str, tuple[object, ...]] = {}
         self._dependencies: dict[str, frozenset[str]] = {}
@@ -71,6 +75,7 @@ class CoreIfTriggerRuntime(QObject):
         self._pending_names.clear()
         self._all_pending = False
         self._processing_scheduled = False
+        self._synchronize_pending = False
 
     @Slot()
     def synchronize(self) -> None:
@@ -78,6 +83,10 @@ class CoreIfTriggerRuntime(QObject):
 
         if not self._started:
             return
+        if self._defer_profile_reads():
+            self._synchronize_pending = True
+            return
+        self._synchronize_pending = False
         active_ids: set[str] = set()
         for trigger in self.store.triggers:
             if trigger.event_type != "if" or not trigger.enabled:
@@ -143,10 +152,18 @@ class CoreIfTriggerRuntime(QObject):
         self._processing_scheduled = False
         if not self._started:
             return
+        if self._defer_profile_reads():
+            return
         changed = None if self._all_pending else frozenset(self._pending_names)
         self._pending_names.clear()
         self._all_pending = False
         self.reevaluate(changed)
+
+    def resume_profile_reads(self) -> None:
+        if self._synchronize_pending:
+            self.synchronize()
+        if self._all_pending or self._pending_names:
+            self._process_pending_changes()
 
     def _evaluate(self, trigger: CoreAutomationTrigger, *, fire: bool) -> None:
         try:

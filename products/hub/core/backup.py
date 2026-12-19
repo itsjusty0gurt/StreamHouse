@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -13,6 +14,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Iterable, Mapping
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
+from shared.streamhouse_runtime.store_presence import publish_store, retire_store, verify_store_inventory
 from products.hub.automation.core_triggers import CoreTriggerStore
 from products.hub.automation.custom_variables import CustomVariableStore
 from products.hub.automation.queues import DEFAULT_PENDING_LIMIT, AutomationQueueStore
@@ -183,6 +185,7 @@ class BackupManager:
         self.safety_directory = self.backup_directory / "safety"
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.contributors = contributors
+        self._profile_guard_required = (self.project_root / "profile.json").exists()
 
     @classmethod
     def components_for(
@@ -212,6 +215,7 @@ class BackupManager:
         preset: BackupPreset | str = BackupPreset.RECOMMENDED,
         selected: Iterable[BackupComponent | str] = (),
     ) -> BackupSummary:
+        self._check_marked_profile_sources("Manual backup")
         components = self.components_for(preset, selected)
         payloads = self._snapshot(components)
         counts: dict[str, int] = {}
@@ -254,6 +258,8 @@ class BackupManager:
         destination: Path | None = None,
     ) -> Path:
         backup_type = self._normalize_type(label)
+        operation = f"{backup_type.capitalize()} backup"
+        source_generation = self._check_marked_profile_sources(operation, capture_generation=True)
         selected = self.components_for(preset, components)
         payloads = self._snapshot(selected)
         encoded = {
@@ -341,6 +347,13 @@ class BackupManager:
                     archive.writestr(
                         f"components/{component.value}.json", content
                     )
+            # Every archive we publish is eligible for Restore, not just automatic ones.
+            self._read_archive(temporary)
+            if self._check_marked_profile_sources(operation, capture_generation=True) != source_generation:
+                raise BackupError(
+                    f"{operation} blocked: profile sources changed during staging. "
+                    "No archive was replaced. Try again after profile activity settles."
+                )
             os.replace(temporary, destination)
         finally:
             temporary.unlink(missing_ok=True)
@@ -350,6 +363,7 @@ class BackupManager:
         return destination
 
     def create_daily_if_needed(self) -> Path | None:
+        self._check_marked_profile_sources("Automatic backup")
         components = self.components_for(BackupPreset.RECOMMENDED)
         payloads = self._snapshot(components)
         digest = hashlib.sha256(
@@ -373,6 +387,54 @@ class BackupManager:
             except (BadZipFile, KeyError, ValueError, json.JSONDecodeError):
                 pass
         return self.create("automatic", preset=BackupPreset.RECOMMENDED)
+
+    def _check_marked_profile_sources(
+        self, operation: str, *, capture_generation: bool = False,
+    ) -> tuple[tuple[str, str], ...] | None:
+        from products.hub.core.profile_compatibility import (
+            MANIFEST_FILENAME, ProfileStartupBlocked, _check_manifest, _check_private_stores, _check_stores,
+            profile_store_generation,
+        )
+        from shared.streamhouse_runtime.json_store import paired_publication_in_progress
+
+        if paired_publication_in_progress():
+            raise BackupError(f"{operation} cannot read a profile during a paired store write.")
+
+        # Current writable Hub profiles are always marked. Explicit backup
+        # tools for unmarked inputs are not given a new migration policy here.
+        try:
+            marker = self.project_root / MANIFEST_FILENAME
+            try:
+                marker.lstat()
+            except FileNotFoundError as error:
+                if self._profile_guard_required:
+                    raise ProfileStartupBlocked("The profile manifest is missing.") from error
+                return None
+            self._profile_guard_required = True
+            if "pending_transaction" in _check_manifest(marker):
+                raise ProfileStartupBlocked("The profile has an unfinished transaction. Reopen Hub to recover it.")
+            root = self.project_root.resolve()
+            generation = profile_store_generation(root) if capture_generation else None
+            _check_stores(root)
+            _check_private_stores(root)
+            if capture_generation and profile_store_generation(root) != generation:
+                raise BackupError(
+                    f"{operation} blocked: profile sources changed during validation. "
+                    "No archive was replaced. Try again after profile activity settles."
+                )
+            return generation
+        except ProfileStartupBlocked as error:
+            raise BackupError(
+                f"{operation} blocked: profile sources did not validate. {error} "
+                "Leave the existing files in place and check the selected profile."
+            ) from error
+        except BackupError:
+            raise
+        except (OSError, ValueError) as error:
+            raise BackupError(
+                f"{operation} blocked: profile sources did not validate. "
+                "Hub could not safely read the profile. Check access and retry."
+            ) from error
 
     def latest(self, backup_type: str | None = None) -> Path | None:
         directories = (
@@ -414,7 +476,17 @@ class BackupManager:
         *,
         create_safety: bool = True,
         active_stream_id: str = "",
+        stage_for_restart: bool = False,
     ) -> RestoreReport:
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        owner = bound_inventory_for(self.project_root)
+        if owner is not None and not stage_for_restart:
+            raise BackupError("An active Hub profile can only be restored on restart.")
+        generation = self._check_marked_profile_sources("Restore", capture_generation=True)
+        if stage_for_restart:
+            if generation is None or owner is None:
+                raise BackupError("Restore requires the active, exclusively owned Hub profile.")
         archive = Path(archive)
         manifest, payloads = self._read_archive(archive)
         available = {BackupComponent(name) for name in manifest["components"]}
@@ -437,16 +509,34 @@ class BackupManager:
                 safety = self.create(
                     "safety", preset=BackupPreset.EVERYTHING_ELIGIBLE
                 )
+            except BackupError as error:
+                raise BackupError(f"Restore stopped because the safety backup failed. {error}") from error
             except Exception as error:
                 raise BackupError(
                     "Restore stopped because the safety backup failed."
                 ) from error
         else:
             safety = Path()
-        self._commit_transaction(writes, deletes)
+        if owner is not None:
+            from products.hub.core.profile_compatibility import ProfileStartupBlocked
+            from products.hub.core.profile_transactions import StoreChange
+
+            root = self.project_root.resolve()
+            expected = dict(generation)
+            changes = []
+            for path in sorted(set(writes) | deletes):
+                relative = path.absolute().relative_to(root).as_posix()
+                changes.append(StoreChange(relative, expected.get(relative), writes.get(path)))
+            try:
+                pending = owner.authorize_restart_transaction(changes, generation)
+            except (OSError, ProfileStartupBlocked, ValueError) as error:
+                raise BackupError(f"Restore could not be reserved. No store was replaced. {error}") from error
+        else:
+            self._commit_transaction(writes, deletes)
+            pending = False
         self._log_unresolved_dependencies(
             {component: payloads[component] for component in selected},
-            action="restored",
+            action="queued for restore" if pending else "restored",
         )
         return RestoreReport(
             archive,
@@ -454,13 +544,16 @@ class BackupManager:
                 item.value for item in sorted(selected, key=lambda item: item.value)
             ),
             safety,
+            restart_required=pending if stage_for_restart else True,
         )
 
     def scrub_viewer(self, user_id: str) -> int:
         clean_id = user_id.strip()
         if not clean_id:
             return 0
-        changed = 0
+        from products.hub.core.profile_transactions import scrub_counter_recovery
+
+        changed = scrub_counter_recovery(self.project_root.resolve(), clean_id)
         directories = (
             self.manual_directory,
             self.automatic_directory,
@@ -515,6 +608,17 @@ class BackupManager:
     def _snapshot(
         self, components: frozenset[BackupComponent]
     ) -> dict[BackupComponent, Any]:
+        from shared.streamhouse_runtime.json_store import guarded_publication
+        from shared.streamhouse_runtime.store_presence import bound_inventory_for
+
+        with guarded_publication():
+            if (owner := bound_inventory_for(self.project_root)) is not None:
+                owner.verify_reader()
+            return self._capture_snapshot(components)
+
+    def _capture_snapshot(
+        self, components: frozenset[BackupComponent]
+    ) -> dict[BackupComponent, Any]:
         payloads: dict[BackupComponent, Any] = {}
         if BackupComponent.ROUTINES in components:
             payloads[BackupComponent.ROUTINES] = self._routine_snapshot()
@@ -566,7 +670,10 @@ class BackupManager:
         if BackupComponent.HUB_SETTINGS in components:
             payloads[BackupComponent.HUB_SETTINGS] = self._safe_settings_snapshot()
         if BackupComponent.OBS_CONFIGURATION in components:
-            payloads[BackupComponent.OBS_CONFIGURATION] = self._safe_obs_snapshot()
+            from shared.streamhouse_runtime.json_store import guarded_publication
+
+            with guarded_publication():
+                payloads[BackupComponent.OBS_CONFIGURATION] = self._safe_obs_snapshot()
         return payloads
 
     def _routine_snapshot(
@@ -1045,6 +1152,26 @@ class BackupManager:
                 writes[self.project_root / relative] = self._encode(
                     payloads[component]
                 )
+        users = payloads.get(BackupComponent.USERS)
+        if BackupComponent.USERS in selected and isinstance(users, dict) and users.get("version") == 8:
+            from products.hub.core.profile_migration import ProfileStartupBlocked, convert_released_chatter
+            from products.hub.twitch.user_groups import UserGroupService
+
+            users_path = self.project_root / direct[BackupComponent.USERS]
+            try:
+                converted, assignments = convert_released_chatter(users, ChatterHistoryStore(users_path))
+            except (ProfileStartupBlocked, ValueError, TypeError, KeyError, OverflowError) as error:
+                raise BackupError("The historical Users component could not be safely converted.") from error
+            writes[users_path] = self._encode(converted)
+            if assignments:
+                group_path = self.project_root / direct[BackupComponent.USER_GROUPS]
+                groups = UserGroupStore(group_path)
+                if BackupComponent.USER_GROUPS in selected:
+                    groups.groups, groups.memberships = groups._parse_payload(payloads[BackupComponent.USER_GROUPS])
+                else:
+                    groups.load()
+                UserGroupService(groups).apply_released_assignments(assignments)
+                writes[group_path] = self._encode(groups.to_payload())
         return writes, deletes
 
     def _apply_routine_restore(
@@ -1105,6 +1232,13 @@ class BackupManager:
         }
         for name, store in payload.get("triggers", {}).items():
             if name in trigger_paths:
+                if name == "core" and store.get("version") == CoreTriggerStore.LEGACY_VERSION:
+                    from products.hub.core.profile_migration import ProfileStartupBlocked, convert_released_core_triggers
+
+                    try:
+                        store = convert_released_core_triggers(store)
+                    except ProfileStartupBlocked as error:
+                        raise BackupError("The historical Core trigger component could not be safely converted.") from error
                 target = self.project_root / trigger_paths[name]
                 if scope == "commands":
                     current = self._read_path_json(
@@ -1667,27 +1801,38 @@ class BackupManager:
             for target in targets
         }
         staged: dict[Path, Path] = {}
-        try:
-            for target, content in writes.items():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_suffix(target.suffix + ".restore")
-                temporary.write_bytes(content)
-                staged[target] = temporary
-            for target, temporary in staged.items():
-                os.replace(temporary, target)
-            for target in deletes:
-                target.unlink(missing_ok=True)
-        except Exception:
-            for temporary in staged.values():
-                temporary.unlink(missing_ok=True)
-            for target, content in previous.items():
-                if content is None:
+        committed: list[Path] = []
+        with ExitStack() as inventory:
+            try:
+                for target, content in writes.items():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = target.with_suffix(target.suffix + ".restore")
+                    temporary.write_bytes(content)
+                    staged[target] = temporary
+                for target in targets:
+                    verify_store_inventory(target)
+                for target in writes:
+                    inventory.enter_context(publish_store(target))
+                for target, temporary in staged.items():
+                    os.replace(temporary, target)
+                    committed.append(target)
+                for target in deletes:
                     target.unlink(missing_ok=True)
-                else:
-                    rollback = target.with_suffix(target.suffix + ".rollback")
-                    rollback.write_bytes(content)
-                    os.replace(rollback, target)
-            raise
+                    committed.append(target)
+            except Exception:
+                for temporary in staged.values():
+                    temporary.unlink(missing_ok=True)
+                for target in reversed(committed):
+                    content = previous[target]
+                    if content is None:
+                        target.unlink(missing_ok=True)
+                    else:
+                        rollback = target.with_suffix(target.suffix + ".rollback")
+                        rollback.write_bytes(content)
+                        os.replace(rollback, target)
+                raise
+        for target in deletes:
+            retire_store(target)
 
     def _expand_restore_dependencies(
         self,
@@ -1827,7 +1972,15 @@ class BackupManager:
             key=lambda path: path.stat().st_mtime,
             reverse=True,
         )
-        for obsolete in archives[self.AUTOMATIC_RETENTION :]:
+        verified = []
+        for archive in archives:
+            try:
+                manifest, _ = self._read_archive(archive)
+            except BackupError:
+                continue  # Keep unreadable evidence; it earns no retention slot.
+            if manifest.get("backup_type") == "automatic":
+                verified.append(archive)
+        for obsolete in verified[self.AUTOMATIC_RETENTION :]:
             obsolete.unlink(missing_ok=True)
 
     def _rewrite_archive(

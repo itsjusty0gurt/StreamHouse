@@ -51,7 +51,9 @@ from products.hub.ui.variable_picker import (
 )
 from products.hub.ui.variables_page import VariablesPage
 from products.hub.ui.automation_page import TaskEditorDialog
-from shared.streamhouse_runtime.json_store import JsonStoreCorruptionError
+from shared.streamhouse_runtime.json_store import (
+    JsonStoreCorruptionError, JsonWriteBlocked, UnsupportedJsonSchemaError,
+)
 
 
 def definition(name: str = "Deaths") -> CounterDefinition:
@@ -278,102 +280,40 @@ def test_custom_metadata_type_persistence_deletion_and_reserved_names() -> None:
             loaded.validate_custom_name("bad-name")
 
 
-def test_custom_variable_startup_publishes_current_schema_when_missing() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-
-        values = CustomVariableStore(path).load_for_startup()
-
-        assert values == {}
-        assert json.loads(path.read_text(encoding="utf-8"))["version"] == 3
-        assert CustomVariableStore(path).load() == {}
+def test_custom_variable_missing_store_does_not_save_until_edited(tmp_path) -> None:
+    path = tmp_path / "variables.json"
+    store = CustomVariableStore(path)
+    assert store.load_for_startup() == {}
+    assert not path.exists()
+    store.set("global", "custom.mode", "new")
+    assert CustomVariableStore(path).load() == {"mode": "new"}
 
 
-def test_custom_variable_ordinary_load_rejects_obsolete_schema() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-        path.write_text(json.dumps({"version": 1, "global": {}}), encoding="utf-8")
-
-        with pytest.raises(ValueError, match="discarded pre-alpha schema"):
-            CustomVariableStore(path).load()
-
-
-def test_custom_variable_startup_replaces_obsolete_live_and_recovery() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        obsolete = json.dumps({"version": 1, "global": {"legacy": "value"}})
-        path.write_text(obsolete, encoding="utf-8")
-        path.with_suffix(".json.bak").write_text(obsolete, encoding="utf-8")
-
-        values = CustomVariableStore(path).load_for_startup()
-
-        assert values == {}
-        assert json.loads(path.read_text(encoding="utf-8"))["version"] == 3
-        assert json.loads(path.with_suffix(".json.bak").read_text(encoding="utf-8"))["version"] == 3
-
-
-def test_custom_variable_startup_recovers_valid_current_backup() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"version": 1}), encoding="utf-8")
-        path.with_suffix(".json.bak").write_text(
-            json.dumps(
-                {
-                    "version": 3,
-                    "global": {"mode": "recovered"},
-                    "metadata": {"mode": {"type": "text", "description": ""}},
-                }
-            ),
-            encoding="utf-8",
-        )
-
-        store = CustomVariableStore(path)
-        assert store.load_for_startup() == {"mode": "recovered"}
-        assert CustomVariableStore(path).load() == {"mode": "recovered"}
-
-
-def test_custom_variable_startup_repairs_obsolete_backup_without_changing_live() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-        store = CustomVariableStore(path)
-        store.load_for_startup()
-        store.set("global", "custom.mode", "current")
-        live_before = path.read_bytes()
-        path.with_suffix(".json.bak").write_text(
-            json.dumps({"version": 1}), encoding="utf-8"
-        )
-
-        assert CustomVariableStore(path).load_for_startup() == {"mode": "current"}
-        assert path.read_bytes() == live_before
-        assert json.loads(path.with_suffix(".json.bak").read_text(encoding="utf-8"))["version"] == 3
-
-
-def test_custom_variable_startup_recovers_corrupt_current_live_from_backup() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-        store = CustomVariableStore(path)
-        store.load_for_startup()
-        store.set("global", "custom.mode", "recovered")
-        store.set("global", "custom.mode", "current")
-        path.write_text('{"version": 3, "global":', encoding="utf-8")
-
-        loaded = CustomVariableStore(path)
-        assert loaded.load_for_startup() == {"mode": "recovered"}
-        assert CustomVariableStore(path).load() == {"mode": "recovered"}
-
-
-def test_custom_variable_startup_rejects_corrupt_live_with_obsolete_backup() -> None:
-    with TemporaryDirectory() as temporary:
-        path = Path(temporary) / "variables.json"
-        path.write_text('{"version": 3, "global":', encoding="utf-8")
-        path.with_suffix(".json.bak").write_text(
-            json.dumps({"version": 1}), encoding="utf-8"
-        )
-
-        with pytest.raises(JsonStoreCorruptionError):
-            CustomVariableStore(path).load_for_startup()
+def test_custom_variable_startup_preserves_unsupported_or_corrupt_generations(tmp_path) -> None:
+    path = tmp_path / "variables.json"
+    store = CustomVariableStore(path)
+    store.set("global", "custom.mode", "current")
+    current = path.read_bytes()
+    backup = path.with_suffix(".json.bak")
+    old = b'{"version": 1, "global": {"legacy": "value"}}'
+    bad = b'{"version": 3, "global":'
+    for primary, recovery, error in (
+        (old, None, UnsupportedJsonSchemaError),
+        (old, old, UnsupportedJsonSchemaError),
+        (old, current, UnsupportedJsonSchemaError),
+        (current, old, UnsupportedJsonSchemaError),
+        (bad, current, JsonStoreCorruptionError),
+        (bad, old, JsonStoreCorruptionError),
+    ):
+        path.write_bytes(primary)
+        if recovery is not None:
+            backup.write_bytes(recovery)
+        with pytest.raises(error):
+            store.load_for_startup()
+        with pytest.raises(JsonWriteBlocked):
+            store.set("global", "custom.mode", "should not save")
+        assert path.read_bytes() == primary
+        assert (backup.read_bytes() if backup.exists() else None) == recovery
 
 
 def test_counter_variables_map_all_scopes_and_use_stable_user_id() -> None:
@@ -788,7 +728,7 @@ def test_if_child_outputs_are_discoverable_after_the_container() -> None:
         assert reference.definition.source == "Then output"
 
 
-def test_pre_alpha_custom_variable_schema_is_rejected_for_reset() -> None:
+def test_pre_alpha_custom_variable_schema_is_rejected_without_reset() -> None:
     with TemporaryDirectory() as temporary:
         path = Path(temporary) / "variables.json"
         path.write_text(
@@ -796,8 +736,10 @@ def test_pre_alpha_custom_variable_schema_is_rejected_for_reset() -> None:
             encoding="utf-8",
         )
         store = CustomVariableStore(path)
-        with pytest.raises(ValueError, match="discarded pre-alpha schema"):
+        before = path.read_bytes()
+        with pytest.raises(ValueError, match="Unsupported Automation variable format"):
             store.load()
+        assert path.read_bytes() == before
 
 
 def test_condition_operator_choices_use_registry_types() -> None:

@@ -5,7 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from products.hub.core.settings import AppSettings, SettingsStore
-from shared.streamhouse_runtime.json_store import JsonStoreCorruptionError
+from shared.streamhouse_runtime.json_store import (
+    JsonStoreCorruptionError, JsonWriteBlocked, UnsupportedJsonSchemaError,
+)
 
 
 class SettingsStoreTests(unittest.TestCase):
@@ -192,133 +194,44 @@ class SettingsStoreTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+        with self.assertRaisesRegex(ValueError, "Unsupported Hub settings"):
             self.store.load()
 
-    def test_startup_replaces_obsolete_schema_with_current_defaults(self) -> None:
-        self.settings_path.write_text(
-            json.dumps({"_version": 3, "startup_page": "Logs"}),
-            encoding="utf-8",
-        )
-
-        self.assertEqual(self.store.load_for_startup(), AppSettings())
-        self.assertEqual(self.store.load(), AppSettings())
-        for path in (
-            self.settings_path,
-            self.settings_path.with_suffix(".json.bak"),
-        ):
-            self.assertEqual(
-                json.loads(path.read_text(encoding="utf-8"))["_version"],
-                SettingsStore.VERSION,
-            )
-
-    def test_startup_recovers_current_backup_instead_of_obsolete_live(self) -> None:
-        expected = AppSettings(startup_page="Logs", log_level="WARNING")
-        self.store.save(expected)
+    def test_startup_preserves_rejected_primary_and_backup(self) -> None:
+        self.store.save(AppSettings(startup_page="Logs"))
         current = self.settings_path.read_bytes()
+        old = b'{"_version": 3}'
+        bad = b'{not json'
         backup = self.settings_path.with_suffix(".json.bak")
-        backup.write_bytes(current)
-        self.settings_path.write_text(
-            json.dumps({"_version": 3, "startup_page": "Dashboard"}),
-            encoding="utf-8",
-        )
-
-        self.assertEqual(self.store.load_for_startup(), expected)
-        self.assertEqual(self.settings_path.read_bytes(), current)
-        self.assertEqual(backup.read_bytes(), current)
-
-    def test_startup_does_not_resurrect_obsolete_backup(self) -> None:
-        obsolete = json.dumps({"_version": 3, "startup_page": "Logs"})
-        self.settings_path.write_text(obsolete, encoding="utf-8")
-        backup = self.settings_path.with_suffix(".json.bak")
-        backup.write_text(obsolete, encoding="utf-8")
-
-        self.assertEqual(self.store.load_for_startup(), AppSettings())
-
-        self.assertEqual(self.store.load(), AppSettings())
-        self.assertEqual(
-            json.loads(backup.read_text(encoding="utf-8"))["_version"],
-            SettingsStore.VERSION,
-        )
-
-    def test_startup_preserves_current_corruption_recovery(self) -> None:
-        expected = AppSettings(startup_page="Logs")
-        self.store.save(expected)
-        self.store.save(expected)
-        self.settings_path.write_text("{not json", encoding="utf-8")
-
-        self.assertEqual(self.store.load_for_startup(), expected)
-        self.assertEqual(self.store.load(), expected)
-        self.assertTrue((self.settings_path.parent / "corrupt").is_dir())
-
-    def test_corrupt_live_with_obsolete_backup_fails_explicitly(self) -> None:
-        self.settings_path.write_text("{not json", encoding="utf-8")
-        self.settings_path.with_suffix(".json.bak").write_text(
-            json.dumps({"_version": 3}), encoding="utf-8"
-        )
-
-        with self.assertRaises(JsonStoreCorruptionError):
-            self.store.load_for_startup()
-
-        self.assertFalse(self.settings_path.exists())
-        self.assertTrue((self.settings_path.parent / "corrupt").is_dir())
-
-    def test_missing_live_recovers_current_backup(self) -> None:
-        expected = AppSettings(log_level="WARNING")
-        self.store.save(expected)
-        backup = self.settings_path.with_suffix(".json.bak")
-        backup.write_bytes(self.settings_path.read_bytes())
-        self.settings_path.unlink()
-
-        self.assertEqual(self.store.load_for_startup(), expected)
-        self.assertEqual(self.store.load(), expected)
-
-    def test_obsolete_reset_publication_failure_is_not_silenced(self) -> None:
-        obsolete = json.dumps({"_version": 3, "startup_page": "Logs"})
-        self.settings_path.write_text(obsolete, encoding="utf-8")
-
-        with patch(
-            "products.hub.core.settings.atomic_write_json",
-            side_effect=OSError("disk full"),
+        for primary, recovery, error in (
+            (old, None, UnsupportedJsonSchemaError),
+            (old, old, UnsupportedJsonSchemaError),
+            (old, current, UnsupportedJsonSchemaError),
+            (current, old, UnsupportedJsonSchemaError),
+            (bad, current, JsonStoreCorruptionError),
+            (bad, old, JsonStoreCorruptionError),
+            (None, current, JsonWriteBlocked),
         ):
+            with self.subTest(primary=primary, recovery=recovery):
+                for path, content in ((self.settings_path, primary), (backup, recovery)):
+                    if content is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(content)
+                with self.assertRaises(error):
+                    self.store.load_for_startup()
+                with self.assertRaises(JsonWriteBlocked):
+                    self.store.save(AppSettings())
+                for path, content in ((self.settings_path, primary), (backup, recovery)):
+                    self.assertEqual(path.read_bytes() if path.exists() else None, content)
+                self.assertFalse((self.settings_path.parent / "corrupt").exists())
+
+    def test_initial_publication_failure_does_not_create_defaults(self) -> None:
+        with patch("shared.streamhouse_runtime.json_store.atomic_write_bytes",
+                   side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 self.store.load_for_startup()
-
-        self.assertEqual(self.settings_path.read_text(encoding="utf-8"), obsolete)
-
-    def test_startup_repairs_obsolete_recovery_after_interrupted_reset(self) -> None:
-        obsolete = json.dumps({"_version": 3, "startup_page": "Logs"})
-        self.settings_path.write_text(obsolete, encoding="utf-8")
-
-        with patch(
-            "products.hub.core.settings.atomic_write_bytes",
-            side_effect=OSError("power lost before recovery refresh"),
-        ):
-            with self.assertRaisesRegex(OSError, "power lost"):
-                self.store.load_for_startup()
-
-        self.assertEqual(
-            json.loads(self.settings_path.read_text(encoding="utf-8"))["_version"],
-            SettingsStore.VERSION,
-        )
-        self.assertEqual(
-            json.loads(
-                self.settings_path.with_suffix(".json.bak").read_text(
-                    encoding="utf-8"
-                )
-            )["_version"],
-            3,
-        )
-
-        self.assertEqual(self.store.load_for_startup(), AppSettings())
-        self.assertEqual(
-            json.loads(
-                self.settings_path.with_suffix(".json.bak").read_text(
-                    encoding="utf-8"
-                )
-            )["_version"],
-            SettingsStore.VERSION,
-        )
+        self.assertFalse(self.settings_path.exists())
 
     def test_current_settings_do_not_serialize_removed_auto_send_field(self) -> None:
         self.store.save(AppSettings())

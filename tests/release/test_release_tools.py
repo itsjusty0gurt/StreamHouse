@@ -71,7 +71,9 @@ class ReleaseToolsTests(unittest.TestCase):
                 manifest["components"]["hub_settings"]["schema"],
                 SettingsStore.VERSION,
             )
-            SettingsStore(settings).save(AppSettings(startup_page="Logs"))
+            current = SettingsStore(settings)
+            current.load()
+            current.save(AppSettings(startup_page="Logs"))
 
             report = manager.restore(
                 archive,

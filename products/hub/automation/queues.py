@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import RLock
 from time import monotonic
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 from uuid import uuid4
 
 from products.hub.automation.cancellation import AutomationCancellation
@@ -17,11 +17,14 @@ from products.hub.automation.models import (
 )
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
+    JsonWriteBlocked,
+    guarded_publication,
 )
 from shared.streamhouse_runtime.paths import user_data_root
+
+if TYPE_CHECKING:
+    from products.hub.automation.routines import RoutineStore
 
 
 DUPLICATE_POLICIES = frozenset({"allow", "ignore", "replace"})
@@ -63,6 +66,7 @@ class QueuedRoutine:
     routine_id: str
     routine_name: str
     trigger: TriggerEvent
+    capture_at_execution: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,14 +95,28 @@ class AutomationQueueStore:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "automation" / "queues.json"
         self.queues: list[AutomationQueueDefinition] = [self._default_queue()]
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
 
-    def load(self) -> list[AutomationQueueDefinition]:
-        if not json_store_exists(self.path):
-            self.reset()
+    def load(
+        self, *, required_queue_ids: Iterable[str] = (), initialize: bool = True,
+    ) -> list[AutomationQueueDefinition]:
+        required = set(required_queue_ids) - {"", DEFAULT_AUTOMATION_QUEUE_ID}
+        queues = self._storage.load(expected=bool(required))
+        if queues is None:
+            if initialize:
+                self.reset()
             return list(self.queues)
-        queues = load_validated_json(self.path, self._parse_payload)
+        self._require_assignments(required, queues)
         self.queues = queues
         return list(self.queues)
+
+    def require_assignments(self, queue_ids: Iterable[str]) -> None:
+        self._require_assignments(set(queue_ids) - {""}, self.queues)
+
+    def _require_assignments(self, required: set[str], queues: Iterable[AutomationQueueDefinition]) -> None:
+        if required - {queue.queue_id for queue in queues}:
+            self._storage.invalidate()
+            raise JsonWriteBlocked("Automation queues are missing a queue assigned to a routine.")
 
     def _parse_payload(self, payload: object) -> list[AutomationQueueDefinition]:
         if not isinstance(payload, dict):
@@ -121,8 +139,9 @@ class AutomationQueueStore:
         return queues
 
     def reset(self) -> AutomationQueueDefinition:
-        self.queues = [self._default_queue()]
-        self.save()
+        defaults = [self._default_queue()]
+        self._write(defaults)
+        self.queues = defaults
         return self.queues[0]
 
     @staticmethod
@@ -204,10 +223,54 @@ class AutomationQueueStore:
         return True
 
     def _write(self, queues: Iterable[AutomationQueueDefinition]) -> None:
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {"version": self.VERSION, "queues": [asdict(queue) for queue in queues]},
         )
+
+    def reserve_delete(self, queue_id: str, routines: RoutineStore, *, apply_now: bool = False) -> bool:
+        """Plan removal and reassignment together without changing the live queue."""
+        from products.hub.automation.routines import RoutineStore
+        from products.hub.core.profile_transactions import reserve_guarded_json_changes
+
+        with guarded_publication():
+            # A live writer can be between its disk save and cache assignment.
+            # Build the plan from independently loaded generations instead.
+            source_routines = RoutineStore(routines.path)
+            source_routines.load()
+            source_queues = AutomationQueueStore(self.path)
+            source_queues.load(required_queue_ids=(item.queue_id for item in source_routines.routines), initialize=False)
+            if queue_id == DEFAULT_AUTOMATION_QUEUE_ID or source_queues.get(queue_id) is None:
+                return False
+            queues = [item for item in source_queues.queues if item.queue_id != queue_id]
+            reassigned = deepcopy(source_routines.routines)
+            for routine in reassigned:
+                if routine.queue_id == queue_id:
+                    routine.queue_id = DEFAULT_AUTOMATION_QUEUE_ID
+            writes = [(source_queues._storage, {"version": self.VERSION, "queues": [asdict(queue) for queue in queues]}, None)]
+            if reassigned != source_routines.routines:
+                writes.append((source_routines._storage, {
+                    "version": source_routines.VERSION,
+                    "groups": [asdict(group) for group in source_routines.groups],
+                    "routines": [asdict(routine) for routine in reassigned],
+                }, None))
+            return reserve_guarded_json_changes(writes, apply_now=apply_now)
+
+    def delete_and_read(self, queue_id: str, routine_path: Path):
+        """Publish, then load a matching pair for the UI without mutating live caches."""
+        from products.hub.automation.routines import RoutineStore
+
+        with guarded_publication():
+            routines = RoutineStore(routine_path)
+            if not self.reserve_delete(queue_id, routines, apply_now=True):
+                raise ValueError("The queue no longer exists.")
+            routines.load()
+            queues = AutomationQueueStore(self.path)
+            queues.load(required_queue_ids=(item.queue_id for item in routines.routines), initialize=False)
+            return queues, routines
+
+    def adopt_loaded(self, source: AutomationQueueStore) -> None:
+        self._storage.adopt_loaded_permission(source._storage)
+        self.queues = source.queues
 
     @staticmethod
     def _validate(queues: Iterable[AutomationQueueDefinition]) -> None:
@@ -261,9 +324,11 @@ class AutomationQueueManager:
         routine_id: str,
         routine_name: str,
         trigger: TriggerEvent,
+        *,
+        capture_at_execution: bool = False,
     ) -> QueueAddResult:
         with self._lock:
-            return self._enqueue(queue_id, routine_id, routine_name, trigger)
+            return self._enqueue(queue_id, routine_id, routine_name, trigger, capture_at_execution=capture_at_execution)
 
     def submit(
         self,
@@ -293,6 +358,8 @@ class AutomationQueueManager:
         routine_id: str,
         routine_name: str,
         trigger: TriggerEvent,
+        *,
+        capture_at_execution: bool = False,
     ) -> QueueAddResult:
         queue = self.store.resolve(queue_id)
         queue_id = queue.queue_id
@@ -328,6 +395,7 @@ class AutomationQueueManager:
             routine_id,
             routine_name,
             trigger,
+            capture_at_execution=capture_at_execution,
         )
         items.append(item)
         return QueueAddResult(True, item, f'Queued in "{queue.name}".')

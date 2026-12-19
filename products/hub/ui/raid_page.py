@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from products.hub.core.events import Events
+from products.hub.core.preferences import GuardedHubPreferences
 from products.hub.twitch.models import TwitchEvent
 from products.hub.twitch.raid_contract import (
     RAID_COUNTDOWN_SECONDS,
@@ -1201,6 +1202,8 @@ class RaidPage(QWidget):
                 OPEN_RAIDED_CHANNEL_SETTING,
                 bool(enabled),
             )
+            if isinstance(self._settings, GuardedHubPreferences):
+                self._settings.sync()
 
     def _set_status(self, message: str) -> None:
         self.status_label.setText(message)

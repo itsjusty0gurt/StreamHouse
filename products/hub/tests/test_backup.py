@@ -20,7 +20,7 @@ from products.hub.core.backup import (
     BackupManager,
     BackupPreset,
 )
-from products.hub.core.settings import AppSettings, SettingsStore
+from products.hub.core.settings import SettingsStore
 from products.hub.counters.service import CounterService
 from products.hub.counters.store import (
     COUNTER_VERSION,
@@ -827,7 +827,7 @@ class BackupManagerTests(unittest.TestCase):
         self.assertIsNotNone(archive)
         self.assertTrue(archive.exists())
 
-    def test_obsolete_twitch_trigger_reset_unblocks_automatic_backup(self) -> None:
+    def test_obsolete_twitch_triggers_do_not_unblock_automatic_backup(self) -> None:
         trigger_path = self.root / "twitch/event_triggers.json"
         obsolete = json.loads(trigger_path.read_text(encoding="utf-8"))
         obsolete["version"] = 3
@@ -839,89 +839,51 @@ class BackupManagerTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Unsupported Twitch event"):
             trigger_store.load()
-        self.assertEqual(trigger_store.reset_obsolete_schema(), 1)
-        archive = self.manager.create_daily_if_needed()
+        before = trigger_path.read_bytes()
+        with self.assertRaises(OSError):
+            trigger_store.save()
+        with self.assertRaises(BackupError):
+            self.manager.create_daily_if_needed()
+        self.assertEqual(trigger_path.read_bytes(), before)
+        self.assertFalse(self.manager.automatic_directory.exists())
 
-        self.assertIsNotNone(archive)
-        self.assertTrue(archive.exists())
-        self.assertEqual(
-            json.loads(trigger_path.read_text(encoding="utf-8"))["version"],
-            TwitchEventTriggerStore.VERSION,
-        )
+    def test_failed_startup_validation_cannot_rotate_recovery_archive(self) -> None:
+        from products.hub.core.profile_compatibility import admit_profile
 
-    def test_obsolete_settings_reset_unblocks_automatic_backup(self) -> None:
-        settings_path = self.root / "config/settings.json"
-        write_json(
-            settings_path,
-            {"_version": 3, "startup_page": "Logs"},
-        )
+        clean = self.root / "clean-profile"
+        admit_profile(clean, self.root / "legacy-unused", False)
+        manager = BackupManager(clean)
+        manager.AUTOMATIC_RETENTION = 2
+        first = manager.create("automatic")
+        second = manager.create("automatic")
+        third = manager.create("automatic")
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertTrue(third.exists())
+        unreadable = manager.automatic_directory / f"unreadable{manager.EXTENSION}"
+        unreadable.write_bytes(b"not an archive")
 
-        with self.assertRaisesRegex(
-            BackupError, "Hub settings does not use the current schema"
+        for relative, unsupported in (
+            ("config/settings.json", {"_version": 3}),
+            ("twitch/commands.json", {"version": 1, "commands": []}),
+            ("automation/variables.json", {"version": 1, "global": {"old": "value"}}),
+            ("twitch/channel-information.json", {"version": 1, "schedule": "Old"}),
+            ("automation/variables.json", {"version": 3, "global": ["invalid"]}),
         ):
-            self.manager.create_daily_if_needed()
+            with self.subTest(store=relative, version=unsupported):
+                path = clean / relative
+                write_json(path, unsupported)
+                before = {item: item.read_bytes() for item in (second, third, unreadable, path)}
+                with self.assertRaisesRegex(BackupError, "did not validate"):
+                    manager.create("automatic")
+                self.assertEqual({item: item.read_bytes() for item in before}, before)
+                path.unlink()
 
-        settings = SettingsStore(settings_path).load_for_startup()
-        archive = self.manager.create_daily_if_needed()
-
-        self.assertEqual(settings, AppSettings())
-        self.assertIsNotNone(archive)
-        self.assertEqual(
-            json.loads(settings_path.read_text(encoding="utf-8"))["_version"],
-            SettingsStore.VERSION,
-        )
-
-    def test_startup_normalization_unblocks_backup_for_commands_variables_and_channel_information(
-        self,
-    ) -> None:
-        command_path = self.root / "twitch/commands.json"
-        variable_path = self.root / "automation/variables.json"
-        channel_path = self.root / "twitch/channel-information.json"
-        routine_path = self.root / "automation/routines.json"
-        routines = json.loads(routine_path.read_text(encoding="utf-8"))
-        routines["routines"][1]["tasks"][0]["config"]["message"] = "Count"
-        write_json(routine_path, routines)
-        write_json(command_path, {"version": 1, "commands": []})
-        write_json(variable_path, {"version": 1, "global": {"old": "value"}})
-        write_json(channel_path, {"version": 1, "schedule": "Old"})
-
-        with self.assertRaisesRegex(BackupError, "does not use the current schema"):
-            self.manager.create_daily_if_needed()
-
-        routine_store = RoutineStore(self.root / "automation/routines.json")
-        TwitchCommandTriggerStore(command_path, routine_store).load_for_startup()
-        CustomVariableStore(variable_path).load_for_startup()
-        ChannelInformationStore(channel_path).load_for_startup()
-        archive = self.manager.create_daily_if_needed()
-
-        self.assertIsNotNone(archive)
-        with ZipFile(archive) as source:
-            manifest = json.loads(source.read("manifest.json"))
-            commands = json.loads(source.read("components/commands.json"))
-            variables = json.loads(source.read("components/custom_variables.json"))
-            channel = json.loads(source.read("components/channel_information.json"))
-        self.assertEqual(commands["version"], TwitchCommandTriggerStore.VERSION)
-        self.assertEqual(variables["version"], CustomVariableStore.VERSION)
-        self.assertEqual(channel["version"], ChannelInformationStore.VERSION)
-        self.assertEqual(
-            manifest["components"]["commands"]["schema"],
-            TwitchCommandTriggerStore.VERSION,
-        )
-        self.assertEqual(
-            manifest["components"]["custom_variables"]["schema"],
-            CustomVariableStore.VERSION,
-        )
-        self.assertEqual(
-            manifest["components"]["channel_information"]["schema"],
-            ChannelInformationStore.VERSION,
-        )
-
-        self.manager.restore(archive, create_safety=False)
-        TwitchCommandTriggerStore(
-            command_path, RoutineStore(self.root / "automation/routines.json")
-        ).load()
-        self.assertEqual(CustomVariableStore(variable_path).load(), {})
-        self.assertEqual(ChannelInformationStore(channel_path).load().schedule, "")
+        fourth = manager.create("automatic")
+        self.assertFalse(second.exists())
+        self.assertTrue(third.exists())
+        self.assertTrue(fourth.exists())
+        self.assertEqual(unreadable.read_bytes(), b"not an archive")
 
     def test_counter_values_preserve_exact_decimal_and_viewer_identity(self) -> None:
         archive = self.manager.create(

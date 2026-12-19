@@ -131,6 +131,197 @@ overwrite the maintainer's repairs during implementation or upgrade testing.
    disposable profiles, with no live credentials, Twitch writes or existing
    quarantine recovery. Review release blockers separately from the hang.
 
+### Pass 3 slices
+
+| Slice | Scope | Independent gate |
+| --- | --- | --- |
+| **3A — Core recovery coordinator** | Cold-profile JSON transactions and startup recovery; no feature writers are moved yet. | Interrupted writes and replay, reader capability, profile identity, generation checks, and inert stale journals. |
+| **3B — Automatic public Alpha migration** | Prove the released schema matrix, verify an idle source, convert a complete snapshot, and publish a separate profile with a one-time import record. Never alter the original source. | Real released Windows fixtures; byte-identical originals and no discoverable partial destination. |
+| **3C — Paired stores, Restore, and transfer** | Route paired-store work through Core, preserve the dependency graph and recovery copies, and use restart-to-apply for Restore. Keep same-identity DPAPI data protected; portable archives exclude secrets. | Selected restore/transfer and paired-store crash tests; no old permissions, unrelated writes, or credential resurrection. |
+| **3D — Combined qualification** | Run the combined fault matrix, uninterrupted full regression, and isolated package checks without using production profiles. | Installer and portable scenarios, released binary boundaries, archive retention, and Windows storage durability qualification. |
+
+### Pass 3B released input matrix
+
+The four Windows installers published on the [Hub Releases page](https://github.com/itsjusty0gurt/StreamHouse/releases)
+were verified against the published SHA-256 digests. The actual embedded Hub
+executables were extracted without installing. Their bundled serializers and
+backup writers ran in disposable subprocesses using isolated native settings;
+the legacy GUI and provider clients were never started.
+
+| Shipped Alpha | Core/Automation evidence | Chatter history and group boundary | Additional published owners |
+| --- | --- | --- | --- |
+| `0.1.0` (tag `v0.1.0-alpha`) | Routines v5, Core triggers v2, queues v1, Variables v3 | Chatter v8, with inline manual groups | No Music triggers, user group store, Quick Actions or module enablement |
+| `0.2.0-alpha` | Same | Chatter v9 with separate user groups v1; v8 reader present | Music triggers v1 |
+| `0.2.1-alpha` | Same | Same | Same |
+| `0.3.0-alpha` | Same | Same | Quick Actions v2 (v1 reader present); module enablement v1 |
+
+All four also contain settings v4, Twitch triggers v4, First Message v2,
+commands v6, and Counter index and values v2. A matching number is not by
+itself proof of compatibility; for example, shipped Twitch trigger catalogs
+do not include later events that use the same schema header. Native Qt
+preferences are separate from the profile directory in the published builds.
+
+`ProfileMigration` adds a cold-profile activation boundary, not another
+runtime reader. It accepts a complete validated candidate from a migration
+builder; the original source is locked and rechecked without writing to it.
+Candidates live under an internal sibling path rejected by writable startup.
+A durable pending receipt names the only stage eligible for a no-replacement
+same-volume Windows rename. Restart checks its contents and identity before
+replay. A completed receipt checks identity rather than comparing later
+legitimate edits. A missing completed destination blocks reimport. This
+protects against process interruption, not independently qualified power loss.
+
+In 0.1 Chatters, an
+explicit `Viewers` assignment prevented automatic placement in `Regulars`
+but did not override bot detection or live moderator, VIP and subscriber
+precedence. Omitting Regulars membership once does not retain that decision:
+the current group owner can re-add the membership during observation. An
+ordinary custom group can keep the label but cannot affect that classification.
+The approved mapping uses an editable, protected membership keyed by stable
+Twitch user ID in the current v1 user group store. Bots and Twitch-role
+precedence are unchanged. The shipped 0.2 migration already omitted `Viewers`; if only a
+later v9 profile remains, its missing override cannot be inferred reliably.
+
+The staged builder validates the current dependency graph, keeps the legacy
+root and its archives out of active retention, preserves DPAPI ciphertext by
+role, and checks the native settings projection with a fresh read. Tagged
+Alpha code identifies audio as a user-selected file and Soundboard web assets
+as shipped resources, not profile-managed copies; fixture audio stays at its
+original path. Unknown on-disk data still blocks rather than being discarded.
+On Windows, automatic startup migration runs before diagnostics or writable
+services, under both the destination lock and the published legacy default
+lock during preparation. It only imports the recognized legacy default into
+an absent destination. The frozen first-launch qualification exercised the actual
+startup path with a disposable settings namespace and stopped before UI or
+provider activation. It covered all four released inputs, interruption on
+both sides of directory publication, and safe refusal when a completed
+destination goes missing. Unsupported or ambiguous sources remain untouched.
+
+Historical archives from all four released writers restore through the
+existing Backup path. Checksums are checked before legacy payloads are
+converted; v2 Core triggers and v8 chatter assignments become current data.
+No portable archive restores DPAPI credentials. Existing Restore remains
+unchanged in its publication guarantees; transactional Restore is Pass 3C.
+
+To repeat the frozen gate, build `products/hub/tests/profile_migration_packaged_entry.py`
+with PyInstaller `--onedir --console --paths .`, directing `--distpath`,
+`--workpath` and `--specpath` into a disposable directory. Set
+`STREAMHOUSE_PACKAGED_MIGRATION_DRIVER` to that executable and
+`STREAMHOUSE_RELEASED_ALPHA_EXES` to the verified release-executable fixture
+root (`<version>/StreamhouseHub.exe`). Run `test_profile_migration.py` through
+the repository test runner. The driver requires an explicit disposable root
+marker and synthetic Windows settings namespace; it is not a development or
+release build of Hub.
+
+### Pass 4 Windows installation qualification
+
+Keep three checks distinct: running owners extracted from published packages,
+running the current portable Hub, and exercising actual Windows installations.
+The first two do not qualify installer replacement, shell shortcuts, or
+uninstall. `LOCALAPPDATA` and `/DIR` overrides do not isolate native QSettings,
+installer registration, Start Menu changes, or Restart Manager from the host.
+Run the installed matrix in a disposable Windows guest with a fresh Windows
+identity, no real tokens or user data, and no production profile mounted.
+
+For each of `0.1.0`, `0.2.0-alpha`, `0.2.1-alpha`, and `0.3.0-alpha`:
+
+1. Restore the guest baseline and verify the public installer's published
+   SHA-256. Install it and launch through its actual shortcut. Seed synthetic
+   data and protected per-role credentials under the guest identity; record
+   the original profile, preference and backup generations without recording
+   secret values. Do not authenticate or send provider traffic.
+2. Build the candidate in that guest from the qualification commit using the
+   release packaging mode (no development display marker) and the existing
+   installer definition, without publishing it. Upgrade the installed copy
+   and launch from the registered shortcut. Confirm automatic import into
+   the separate default namespace, original profile preservation, stable
+   links and observed behavior, private preferences, and same-identity
+   credential restoration. Repeat launch; neither the import nor any deleted
+   or signed-out legacy state should recur.
+3. Test an ordinary legacy portable launch and an actual downgrade install
+   as separate guest snapshot branches. Verify which executable the shortcut
+   starts and which data and preference paths it touches. After a synthetic
+   legacy write, compare the migrated profile and its backups byte-for-byte.
+   Reinstall the candidate and verify it reopens the same profile. Record
+   whether downgrade is refused or permitted with legacy-only access; do
+   not infer executable replacement rules from namespace isolation.
+4. Verify uninstall and subsequent reinstall preserve both profile roots.
+   Separately interrupt first-launch publication and confirm a restart either
+   completes the anchored import or blocks with evidence intact. Forced
+   process interruption does not qualify physical power-loss durability.
+
+Do not point an old executable at the new profile and count that as a safe
+downgrade. An old same-user binary deliberately redirected by an explicit root
+override is outside the namespace guarantee. Same-user DPAPI continuity is
+not a guarantee of moving credentials to another Windows user or machine.
+
+### Recovery evidence retention and cleanup contract
+
+- **Pending:** retain the exact anchored journal or migration candidate and its
+  decision record until recovery completes. If validation fails, preserve them
+  and block startup; age, failed validation, and apparent file duplication are
+  not grounds for deletion. Never rebuild a pending stage from the legacy root.
+- **Completed:** after verifying the published data and atomically recording
+  completion, retain only the opaque profile/operation identity and completion
+  state needed for replay prevention. In particular, retain the migration
+  receipt even if the destination disappears; do not keep private before/after
+  images, credential fingerprints, or a second staged profile as history.
+  Cleanup may remove the exact inactive payload after verifying its identity
+  and retired authorization while holding the canonical lock. If cleanup is
+  interrupted, restart rechecks the same authority before resuming it.
+- **Abandoned preparation:** establish a verifiable, scoped ownership marker
+  before writing private staged data. With the canonical lock held, remove
+  only coordinator-owned work proven never to have been anchored, following
+  no links and never using age/name as sole proof. Unknown, redirected, or
+  malformed evidence is not deleted automatically. A cleanup failure is a
+  sanitized diagnostic, not consent to erase unrelated data or reuse a stage.
+- **Outside the policy:** original legacy profiles, user-selected files,
+  quarantines, and verified recovery backups are not temporary transaction
+  payloads and must never be pruned by either coordinator. Portable backups
+  and support bundles continue to exclude runtime recovery evidence. Before
+  connecting ordinary runtime writers, test interruption during cleanup and
+  ensure privacy deletion cannot leave replayable or unnecessary private copies.
+
+Migration publishes an ownership marker before stage creation. Transaction
+writers publish one before writing a named preparation file. Cleanup removes
+the marker last so a partial cleanup can resume. Existing unmarked and
+unverifiable evidence is retained; a verified pending 3A journal can receive
+an ownership marker only while its anchor still authorizes it.
+
+### Pass 3A protocol
+
+See [ADR 0004](../decisions/0004-durable-profile-transactions.md) for the
+accepted journal and publication decision.
+
+Hub Core runs recovery under the canonical profile lock, on its owning
+thread, before normal validation of live stores or binding writers. The
+coordinator accepts registered JSON primaries with expected byte fingerprints.
+It validates the complete proposed JSON state with existing store validators
+and verifies private stores in place. The immutable journal records the
+before and after images, unchanged JSON and recovery-copy fingerprints, the
+profile identity, and the preceding transaction ID. It contains no DPAPI or
+Qt preference copies and is not part of a portable backup or support bundle.
+Existing recovery copies are read and guarded; 3A cannot overwrite them.
+
+The profile manifest supplies the commit decision. It first anchors the
+journal ID and digest, the resulting inventory, and the new required
+`profile-transactions-v1` reader capability in one replacement. Before that
+replacement no live store changes. Recovery checks the entire generation and
+journal before applying changes; each target must match its exact before or
+after image. Already-applied changes are skipped. After validating the
+result, Core replaces the manifest again to record completion and remove the
+pending pointer. Unreferenced journals, including completed ones, are never
+replayed. Missing or untrusted evidence blocks writable startup and archive
+creation rather than guessing a recovery. Pass 2 rejects the new capability;
+profiles that have not begun transactions do not acquire it.
+
+Process interruption is tested separately from real power-loss durability.
+This protocol does not protect against deliberate rollback of both the
+authoritative manifest and journal, non-cooperating writers, or storage loss.
+3A does not install migration adapters, alter credentials, switch any runtime
+writer, or replace the existing Restore publication path. Temporary and
+retained journal evidence is not pruned by this slice.
+
 ## Regression gates
 
 - Replay the incident with synthetic v4 files, a newer event type, original
