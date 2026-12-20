@@ -51,6 +51,31 @@
 
 ## Active development focus
 
+**2026-12-20 — Automation Stability Pass 2B integrated into `develop`.**
+`develop` fast-forwarded from `d9d94ea2` to the accepted `fa427248` snapshot
+before this documentation-only follow-up. ADR 0003 still owns provider-neutral
+continuations, per-queue ordering, cancellation, and owner-thread completion.
+The ADR 0004 publication barrier holds both new work and pending continuations
+until cache adoption settles. Shutdown drains publication before retiring
+continuations and final profile saves. The canonical profile lock, generation
+guards, migration, anchored recovery, and backup implementation remain intact.
+
+The uninterrupted integration gate passed **2,206 tests and 588 subtests**
+(29:04; pytest and diagnostic launcher exited 0; no failures, errors, skips,
+or native faults). It included all four published Alpha migration fixtures.
+All 18 changed Python files compiled and Git whitespace checks passed. The
+same hash-verified isolated Windows package passed two fresh signed-out
+offscreen launches on a disposable profile, with the four expected timer
+outcomes and clean shutdown both times. The regression and smoke records are
+under `.test-tmp/raid-original-order/full-gates-20261220-132346/` in the main
+checkout and `.test-tmp/packaged-headless-acceptance-20261220-135315/` in the
+acceptance worktree, respectively.
+
+Authenticated Twitch reads and physical desktop/menu interaction were not
+exercised. The Raid viewport probe returned the expected widget; historical
+Raid/Account native Qt crashes remain unresolved. This integration does not
+restart Twitch freeze, release promotion, Pass 2C, or OBS development.
+
 **Automation Stability Pass 2B — reconciliation from `e2f6a3a9` with
 `develop` at `d9d94ea2`.** The isolated integration kept the accepted
 profile write guards, cache adoption, recovery, and UI shutdown ordering.
@@ -161,7 +186,7 @@ next attempt and allow sufficient time for the process-scoped diagnostic
 launcher itself to observe shutdown. Evidence is under
 `.test-tmp/raid-original-order/full-gates-20261219-163425/gate-1/`.
 
-**2026-12-19 — Pass 2B accepted headlessly, not integrated into `develop`.**
+**2026-12-19 — Pass 2B headless feature-branch acceptance.**
 The unchanged reconciled snapshot passed two consecutive uninterrupted
 full suites, each **2,206 tests and 588 subtests**, with zero failures,
 errors, skips, or native exits. The actual pytest processes and diagnostic
