@@ -8,9 +8,10 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, QThread
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QThread
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
+from shiboken6 import isValid
 
 from products.hub.core.events import Events
 from products.hub.twitch.auth import TwitchToken
@@ -94,11 +95,32 @@ class RaidPageTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        self.page.shutdown()
-        self.page.deleteLater()
-        self.application.processEvents()
+        self._destroy_page()
         self.settings.sync()
         self.temporary.cleanup()
+
+    def _destroy_page(self) -> None:
+        if not isValid(self.page):
+            return
+        self.page.shutdown()
+        self.page.deleteLater()
+        QCoreApplication.sendPostedEvents(self.page, QEvent.Type.DeferredDelete)
+
+    def test_shutdown_destroys_network_manager_and_pending_thumbnail(self) -> None:
+        stream = _stream()
+        stream["thumbnail_url"] = "data:text/plain,fixture"
+        network = self.page.network
+        self.assertIs(network.parent(), self.page)
+        self._apply([stream])
+        reply, = self.page._thumbnail_replies
+        self.assertTrue(isValid(reply))
+
+        self._destroy_page()
+        self.application.processEvents()
+
+        self.assertFalse(isValid(reply))
+        self.assertFalse(isValid(network))
+        self.assertFalse(isValid(self.page))
 
     def _apply(self, values: list[dict]) -> None:
         self.page._generation += 1

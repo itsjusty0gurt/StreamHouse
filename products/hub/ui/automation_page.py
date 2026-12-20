@@ -119,7 +119,10 @@ from products.hub.automation.queues import (
 )
 from products.hub.counters.service import CounterService
 from products.hub.counters.tasks import COUNTER_TASK_LABELS
-from products.hub.automation.transfer import export_routine, import_routine, validate_import
+from products.hub.automation.transfer import (
+    export_routine, import_routine, publish_automation_edit, publish_routine_deletion, reserve_provider_edit,
+    reserve_routine_import, validate_import,
+)
 from products.hub.automation.variable_outputs import (
     generated_output_definitions,
     output_config_key,
@@ -1464,6 +1467,7 @@ class NestedTaskListEditor(QGroupBox):
             tuple(output_definitions.values()),
             self.owner.user_groups,
             trigger_options=self.owner.trigger_options,
+            publication=self.owner._publication,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return None
@@ -2072,6 +2076,7 @@ class TaskEditorDialog(QDialog):
         user_groups=None,
         fixed_condition_subject: str = "",
         trigger_options: Callable[[str], tuple[tuple[str, str], ...]] | None = None,
+        publication=None,
     ) -> None:
         super().__init__(parent)
         self.task = task
@@ -2082,6 +2087,8 @@ class TaskEditorDialog(QDialog):
         self.trigger_options = trigger_options or (lambda _routine_id: ())
         self.queue_store = queue_store
         self.counter_service = counter_service
+        self._publication = publication
+        self._pending_counter = False
         self.variable_registry = variable_registry
         self._output_definitions = output_definitions
         self.user_groups = user_groups
@@ -2580,6 +2587,34 @@ class TaskEditorDialog(QDialog):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             combo.setCurrentIndex(0)
             return
+        if self._publication is not None:
+            definition = dialog.values()
+            service = self.counter_service
+
+            def release() -> None:
+                self._pending_counter = False
+                self.setEnabled(True)
+
+            def failed(message: str) -> None:
+                release()
+                combo.setCurrentIndex(0)
+                QMessageBox.warning(self, "Could Not Create Counter", message)
+
+            def completed(changed: bool) -> None:
+                if not changed:
+                    failed("The Counter was not saved.")
+                    return
+                release()
+                service.notify_saved_counter(definition.counter_id)
+                combo.insertItem(combo.count() - 1, definition.display_name, definition.counter_id)
+                combo.setCurrentIndex(combo.findData(definition.counter_id))
+
+            if self._publication.start(lambda: service.store.reserve_create(definition, apply_now=True), completed, failed):
+                self._pending_counter = True
+                self.setEnabled(False)
+            else:
+                failed("Another profile change is still in progress.")
+            return
         try:
             definition = self.counter_service.create_counter(dialog.values())
         except (OSError, ValueError) as error:
@@ -2588,6 +2623,10 @@ class TaskEditorDialog(QDialog):
             return
         combo.insertItem(combo.count() - 1, definition.display_name, definition.counter_id)
         combo.setCurrentIndex(combo.findData(definition.counter_id))
+
+    def reject(self) -> None:
+        if not self._pending_counter:
+            super().reject()
 
     def _update_page(self) -> None:
         has_obs_discovery = self.task_type in self.OBS_PRIMARY_DISCOVERY
@@ -3797,6 +3836,7 @@ class AutomationPage(QWidget):
         soundboard_store: SoundboardStore | None = None,
         user_groups=None,
         parent: QWidget | None = None,
+        publication=None,
     ) -> None:
         super().__init__(parent)
         self.routine_store = routine_store
@@ -3830,6 +3870,7 @@ class AutomationPage(QWidget):
         self.variable_registry = variable_registry or VariableRegistry()
         self.soundboard_store = soundboard_store
         self.user_groups = user_groups
+        self._publication = publication
         self.history: list[dict[str, object]] = []
         self._pending_history_rows: list[dict[str, object]] = []
         self._history_render_scheduled = False
@@ -4281,6 +4322,23 @@ class AutomationPage(QWidget):
             f'Delete "{queue.name}"? Assigned routines will use Default Queue.',
         ) != QMessageBox.StandardButton.Yes:
             return
+        if self._publication is not None:
+            queue_id, routine_path = queue.queue_id, self.routine_store.path
+            # The worker constructs fresh store owners; it never edits Qt-owned caches.
+            worker_store = AutomationQueueStore(self.queue_store.path)
+
+            def committed(result) -> None:
+                queues, routines = result
+                self.queue_store.adopt_loaded(queues)
+                self.routine_store.adopt_loaded(routines)
+                self.queue_manager.clear(queue_id)
+                self._refresh_queues()
+                self.refresh(self._selected_routine_id)
+
+            self._publish_automation_edit(
+                "Could Not Delete Queue", lambda: worker_store.delete_and_read(queue_id, routine_path), committed,
+            )
+            return
         try:
             for routine in tuple(self.routine_store.routines):
                 if routine.queue_id == queue.queue_id:
@@ -4295,6 +4353,22 @@ class AutomationPage(QWidget):
             return
         self._refresh_queues()
         self.refresh(self._selected_routine_id)
+
+    def _publish_automation_edit(self, title, operation, completed, *, adopt=None) -> None:
+        def fail(message: str) -> None:
+            self.setEnabled(True)
+            self._error(title, message)
+
+        def finish(result) -> None:
+            try:
+                completed(result)
+            finally:
+                self.setEnabled(True)
+
+        if self._publication.start(operation, finish, fail, adopt=adopt):
+            self.setEnabled(False)
+        else:
+            self._error(title, "Another profile change is still in progress.")
 
     def _toggle_queue_pause(self) -> None:
         queue = self._selected_queue()
@@ -4367,6 +4441,8 @@ class AutomationPage(QWidget):
         self._refresh_queues(queue.queue_id)
 
     def _poll_queues(self) -> None:
+        if self._publication is not None and self._publication.busy:
+            return
         rejected = cancelled = 0
         for queue in self.queue_store.queues:
             counts = self.queue_manager.outcome_counts(queue.queue_id)
@@ -5737,6 +5813,26 @@ class AutomationPage(QWidget):
         )
         if not filename:
             return
+        if self._publication is not None:
+            root = self.routine_store.path.parent.parent
+            registry = self.task_registry
+
+            def transfer():
+                payload = json.loads(Path(filename).read_text(encoding="utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("The selected file does not contain a routine object.")
+                values = payload.get("routine", {})
+                group = str(values.get("group", "")) if isinstance(values, dict) else ""
+                return publish_automation_edit(root, lambda: reserve_routine_import(
+                    payload, profile_root=root, task_registry=registry, group_name=group, apply_now=True,
+                ), ("command_store", "event_store", "core_store", "obs_store", "music_store"))
+
+            def imported(routine):
+                self.commands_changed()
+                self.select_routine(routine.routine_id)
+
+            self._publish_automation_edit("Could Not Import Routine", transfer, imported, adopt=self._adopt_automation_edit)
+            return
         try:
             payload = json.loads(Path(filename).read_text(encoding="utf-8"))
             if not isinstance(payload, dict):
@@ -5769,6 +5865,46 @@ class AutomationPage(QWidget):
             return
         self.commands_changed()
         self.select_routine(routine.routine_id)
+
+    def _adopt_automation_edit(self, snapshot):
+        return snapshot.adopt(
+            self.routine_store, command_store=self.trigger_store,
+            event_store=self.event_trigger_store, core_store=self.core_trigger_store,
+            obs_store=self.obs_trigger_store, music_store=self.music_trigger_store,
+        )
+
+    def _publish_provider_edit(self, routine_id, kind, action, *args, **kwargs) -> bool:
+        if self._publication is None:
+            return False
+        provider, key = {
+            "keyword": ("twitch", "event_store"), "event": ("twitch", "event_store"),
+            "command": ("commands", "command_store"), "core": ("core", "core_store"),
+            "obs": ("obs", "obs_store"), "music": ("music", "music_store"),
+        }[kind]
+        root = self.routine_store.path.parent.parent
+        source = {
+            "command_store": self.trigger_store, "event_store": self.event_trigger_store,
+            "core_store": self.core_trigger_store, "obs_store": self.obs_trigger_store,
+            "music_store": self.music_trigger_store,
+        }[key]
+        expected = {store.path.relative_to(root).as_posix(): store._storage.loaded_generation()
+                    for store in (source, self.routine_store)}
+        definitions = self.variable_registry.definitions() if kind == "command" else None
+
+        def completed(trigger) -> None:
+            if kind == "command":
+                self.commands_changed()
+            self.select_routine(routine_id)
+            if getattr(trigger, "trigger_id", None):
+                self._select_trigger(kind, trigger.trigger_id)
+
+        self._publish_automation_edit("Could Not Save Trigger Change", lambda: publish_automation_edit(
+            root, lambda: reserve_provider_edit(
+                root, provider, action, *args, apply_now=True, editor_generations=expected,
+                variable_definitions=definitions, **kwargs,
+            ), (key,),
+        ), completed, adopt=self._adopt_automation_edit)
+        return True
 
     def _edit_selected_routine(self) -> None:
         if self.routine_store.get(self._selected_routine_id) is not None:
@@ -5879,6 +6015,11 @@ class AutomationPage(QWidget):
                 else ""
             )
         previous_scroll = self.routine_tree.verticalScrollBar().value()
+        root = self.routine_store.path.parent.parent
+        expected = {store.path.relative_to(root).as_posix(): store._storage.loaded_generation()
+                    for store in (self.routine_store, self.trigger_store, self.event_trigger_store,
+                                  self.core_trigger_store, self.obs_trigger_store, self.music_trigger_store)
+                    } if self._publication is not None else {}
         command = self.trigger_store.for_routine(routine.routine_id)
         event_triggers = self.event_trigger_store.for_routine(routine.routine_id)
         core_triggers = self.core_trigger_store.for_routine(routine.routine_id)
@@ -5894,6 +6035,17 @@ class AutomationPage(QWidget):
             "Delete Routine",
             f'Delete "{routine.name}"?\n\n{detail}',
         ) != QMessageBox.StandardButton.Yes:
+            return
+        if self._publication is not None:
+            routine_id = routine.routine_id
+
+            def completed(_result) -> None:
+                self.commands_changed()
+                self._select_after_routine_removal(nearby_routine_id, previous_scroll)
+
+            self._publish_automation_edit("Could Not Delete Routine", lambda: publish_routine_deletion(
+                root, routine_id, editor_generations=expected,
+            ), completed, adopt=self._adopt_automation_edit)
             return
         try:
             for event_trigger in event_triggers:
@@ -5918,6 +6070,9 @@ class AutomationPage(QWidget):
         except (OSError, ValueError) as error:
             self._error("Could Not Delete Routine", error)
             return
+        self._select_after_routine_removal(nearby_routine_id, previous_scroll)
+
+    def _select_after_routine_removal(self, nearby_routine_id: str, previous_scroll: int) -> None:
         self._selected_routine_id = nearby_routine_id
         self.refresh(nearby_routine_id)
         scroll_bar = self.routine_tree.verticalScrollBar()
@@ -6114,6 +6269,7 @@ class AutomationPage(QWidget):
             routine.routine_id,
             self,
             self.commands_changed,
+            publication=self._publication,
         )
         dialog.exec()
         target_routine_id = dialog.selected_routine_id or routine.routine_id
@@ -6141,6 +6297,8 @@ class AutomationPage(QWidget):
             values = dialog.values()
         else:
             values = {"event_type": event_type, "filters": {}, "enabled": True}
+        if self._publish_provider_edit(routine.routine_id, "event", "add", routine.routine_id, **values):
+            return
         try:
             trigger = self.event_trigger_store.add(
                 routine.routine_id, **values
@@ -6157,6 +6315,8 @@ class AutomationPage(QWidget):
             return
         dialog = KeywordPhraseTriggerDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_provider_edit(routine.routine_id, "keyword", "add_keyword_phrase", routine.routine_id, **dialog.values()):
             return
         try:
             trigger = self.event_trigger_store.add_keyword_phrase(
@@ -6179,6 +6339,8 @@ class AutomationPage(QWidget):
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine.routine_id, "event", "add", routine.routine_id, event_type, **dialog.values()):
+            return
         try:
             trigger = self.event_trigger_store.add(
                 routine.routine_id, event_type, **dialog.values()
@@ -6200,6 +6362,8 @@ class AutomationPage(QWidget):
             values = dialog.values()
         else:
             values = {"event_type": event_type, "enabled": True}
+        if self._publish_provider_edit(routine.routine_id, "core", "add", routine.routine_id, **values):
+            return
         try:
             trigger = self.core_trigger_store.add(
                 routine.routine_id, **values
@@ -6217,6 +6381,8 @@ class AutomationPage(QWidget):
         dialog = TimerTriggerDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine.routine_id, "core", "add_timer", routine.routine_id, **dialog.values()):
+            return
         try:
             trigger = self.core_trigger_store.add_timer(
                 routine.routine_id, **dialog.values()
@@ -6233,6 +6399,8 @@ class AutomationPage(QWidget):
             return
         dialog = IfTriggerDialog(self.variable_registry, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_provider_edit(routine.routine_id, "core", "add_if", routine.routine_id, **dialog.values()):
             return
         try:
             trigger = self.core_trigger_store.add_if(
@@ -6256,6 +6424,8 @@ class AutomationPage(QWidget):
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         values = dialog.values()
+        if self._publish_provider_edit(routine.routine_id, "obs", "add", routine.routine_id, **values):
+            return
         try:
             trigger = self.obs_trigger_store.add(routine.routine_id, **values)
         except (OSError, TypeError, ValueError) as error:
@@ -6275,6 +6445,8 @@ class AutomationPage(QWidget):
             values = dialog.values()
         else:
             values = {"event_type": event_type, "enabled": True}
+        if self._publish_provider_edit(routine.routine_id, "music", "add", routine.routine_id, **values):
+            return
         try:
             trigger = self.music_trigger_store.add(routine.routine_id, **values)
         except (OSError, TypeError, ValueError) as error:
@@ -6371,6 +6543,8 @@ class AutomationPage(QWidget):
         dialog = TwitchCommandDialog(self, command, self.trigger_store.response_for(command))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine.routine_id, "command", "update", command.trigger_id, **dialog.values()):
+            return
         try:
             self.trigger_store.update(command.trigger_id, **dialog.values())
         except (OSError, TypeError, ValueError) as error:
@@ -6391,6 +6565,8 @@ class AutomationPage(QWidget):
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine_id, "event", "update", trigger.trigger_id, **dialog.values()):
+            return
         try:
             updated = self.event_trigger_store.update(
                 trigger.trigger_id, **dialog.values()
@@ -6406,6 +6582,8 @@ class AutomationPage(QWidget):
     ) -> None:
         dialog = KeywordPhraseTriggerDialog(self, trigger)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_provider_edit(routine_id, "keyword", "update_keyword_phrase", trigger.trigger_id, **dialog.values()):
             return
         try:
             updated = self.event_trigger_store.update_keyword_phrase(
@@ -6425,6 +6603,8 @@ class AutomationPage(QWidget):
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine_id, "event", "update", trigger.trigger_id, event_type=trigger.event_type, **dialog.values()):
+            return
         try:
             updated = self.event_trigger_store.update(
                 trigger.trigger_id, event_type=trigger.event_type, **dialog.values()
@@ -6440,6 +6620,8 @@ class AutomationPage(QWidget):
     ) -> None:
         dialog = AdsTriggerDialog(trigger, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_provider_edit(routine_id, "event", "update", trigger.trigger_id, event_type=trigger.event_type, filters={}, enabled=dialog.enabled()):
             return
         try:
             updated = self.event_trigger_store.update(
@@ -6460,6 +6642,10 @@ class AutomationPage(QWidget):
             return
         dialog = CustomEventTriggerDialog(self, trigger)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        action = "add" if trigger is None else "update"
+        target = routine.routine_id if trigger is None else trigger.trigger_id
+        if self._publish_provider_edit(routine.routine_id, "core", action, target, event_type="custom_event", **dialog.values()):
             return
         try:
             if trigger is None:
@@ -6488,6 +6674,10 @@ class AutomationPage(QWidget):
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
             values = dialog.values()
+            action = "add" if trigger is None else "update"
+            target = routine.routine_id if trigger is None else trigger.trigger_id
+            if self._publish_provider_edit(routine.routine_id, "core", action, target, event_type=event_type, **values):
+                return
             if trigger is None:
                 updated = self.core_trigger_store.add(routine.routine_id, event_type, **values)
             else:
@@ -6507,6 +6697,8 @@ class AutomationPage(QWidget):
         dialog = CoreTriggerDialog(self, trigger)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine_id, "core", "update", trigger.trigger_id, **dialog.values()):
+            return
         try:
             updated = self.core_trigger_store.update(
                 trigger.trigger_id, **dialog.values()
@@ -6522,6 +6714,8 @@ class AutomationPage(QWidget):
     ) -> None:
         dialog = TimerTriggerDialog(self, trigger)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_provider_edit(routine_id, "core", "update_timer", trigger.trigger_id, **dialog.values()):
             return
         try:
             updated = self.core_trigger_store.update_timer(
@@ -6539,6 +6733,8 @@ class AutomationPage(QWidget):
         dialog = IfTriggerDialog(self.variable_registry, self, trigger)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine_id, "core", "update_if", trigger.trigger_id, **dialog.values()):
+            return
         try:
             updated = self.core_trigger_store.update_if(
                 trigger.trigger_id, **dialog.values()
@@ -6555,6 +6751,8 @@ class AutomationPage(QWidget):
         dialog = ObsTriggerDialog(self, trigger, self.obs_service)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_provider_edit(routine_id, "obs", "update", trigger.trigger_id, **dialog.values()):
+            return
         try:
             updated = self.obs_trigger_store.update(trigger.trigger_id, **dialog.values())
         except (OSError, TypeError, ValueError) as error:
@@ -6568,6 +6766,8 @@ class AutomationPage(QWidget):
     ) -> None:
         dialog = MusicTriggerDialog(self, trigger)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_provider_edit(routine_id, "music", "update", trigger.trigger_id, **dialog.values()):
             return
         try:
             updated = self.music_trigger_store.update(trigger.trigger_id, **dialog.values())
@@ -6619,6 +6819,10 @@ class AutomationPage(QWidget):
             prompt,
         ) != QMessageBox.StandardButton.Yes:
             return
+        if kind != "unresolved":
+            options = {"delete_routine": False} if kind == "command" else {}
+            if self._publish_provider_edit(routine.routine_id, kind, "delete", trigger_id, **options):
+                return
         try:
             if kind == "unresolved":
                 current = self.routine_store.get(routine.routine_id)
@@ -6668,6 +6872,7 @@ class AutomationPage(QWidget):
             output_definitions=self._output_definitions_before(routine),
             user_groups=self.user_groups,
             trigger_options=self.trigger_options,
+            publication=self._publication,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -6749,6 +6954,7 @@ class AutomationPage(QWidget):
             output_definitions=self._output_definitions_before(routine),
             user_groups=self.user_groups,
             trigger_options=self.trigger_options,
+            publication=self._publication,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -6814,6 +7020,7 @@ class AutomationPage(QWidget):
                 else ""
             ),
             trigger_options=self.trigger_options,
+            publication=self._publication,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return

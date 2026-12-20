@@ -71,6 +71,7 @@ from products.hub.core.diagnostics import DiagnosticsService
 from products.hub.config.product import ISSUE_TRACKER_URL
 from shared.streamhouse_runtime.logger import Logger
 from shared.streamhouse_runtime.redaction import redact_secret_text
+from products.hub.core.preferences import GuardedHubPreferences
 from shared.streamhouse_ui import install_window_chrome
 from products.hub.core.settings import AppSettings, SettingsStore
 from products.hub.integrations.local_api import HubIntegrationController
@@ -218,6 +219,10 @@ from products.hub.twitch.simulator import create_eventsub_notification
 from products.hub.ui.generated.ui_mainwindow import Ui_MainWindow
 from products.hub.ui.dashboard_page import DashboardPage
 from products.hub.ui.page_header import PageHeader
+from products.hub.ui.profile_publication import ProfilePublication
+from products.hub.twitch.viewer_merge import ViewerMerge
+from products.hub.automation.transfer import publish_automation_edit, reserve_provider_edit
+from shared.streamhouse_runtime.store_presence import bound_inventory_for
 from products.hub.ui.backup_dialogs import (
     BackupJob,
     BackupSelectionDialog,
@@ -253,7 +258,7 @@ from products.hub.ui.channel_snapshot_worker import (
     ChannelSnapshotWorker,
 )
 from products.hub.ui.ads_worker import AdsActionWorker
-from products.hub.ui.controllers.release_controller import ReleaseController
+from products.hub.ui.controllers.release_controller import ReleaseController, RestoreOnExit
 from products.hub.ui.memory_worker import MemoryExtractionResult, MemoryExtractionWorker
 from products.hub.ui.response_worker import ResponseBatchResult, ResponseDecisionWorker
 from products.hub.ui.streamhouse_ai_worker import StreamhouseAIHealthResult, StreamhouseAIHealthWorker
@@ -450,6 +455,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self._hub_started_monotonic = monotonic()
+        self.profile_publication = ProfilePublication(self.close, self)
 
         self.ai_lifecycle = AIConnectionLifecycle(
             self._handle_ai_lifecycle_disconnect
@@ -485,6 +491,7 @@ class MainWindow(QMainWindow):
         )
         self.session_store = session_store or StreamSessionStore()
         self.session_tracker = StreamSessionTracker(self.session_store)
+        self.activity_history.defer_save = self.session_store.defer_save = lambda: self.profile_publication.busy
         self.twitch_health = TwitchHealth()
         self.release_controller = release_controller or ReleaseController()
         self.diagnostics_service = diagnostics_service
@@ -548,7 +555,10 @@ class MainWindow(QMainWindow):
                 f"Could not load user groups: {error}",
                 source="DATA",
             )
-        self.music_player_config_store = MusicPlayerConfigStore()
+        prefs = self.window_state_store.settings
+        self.music_player_config_store = MusicPlayerConfigStore(
+            settings=prefs if isinstance(prefs, GuardedHubPreferences) else None,
+        )
         try:
             self.music_player_config = self.music_player_config_store.load()
         except (TypeError, ValueError) as error:
@@ -598,17 +608,9 @@ class MainWindow(QMainWindow):
         self.automation_queue_store = AutomationQueueStore(
             routine_store.path.with_name("queues.json")
         )
-        try:
-            self.automation_queue_store.load()
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            try:
-                self.automation_queue_store.reset()
-            except OSError:
-                pass
-            Logger.warning(
-                f"Could not load automation queues: {error}",
-                source="AUTOMATION",
-            )
+        self.automation_queue_store.load(
+            required_queue_ids=(routine.queue_id for routine in routine_store.routines),
+        )
         self.automation_queue_manager = AutomationQueueManager(
             self.automation_queue_store
         )
@@ -710,7 +712,9 @@ class MainWindow(QMainWindow):
             self.music_player_service,
             self.variable_registry,
         )
-        self.automation_task_dispatcher = TaskDispatcher(self)
+        self.automation_task_dispatcher = TaskDispatcher(
+            self, defer_delivery=lambda: self.profile_publication.busy,
+        )
         self.automation_service = AutomationService(
             self.twitch_command_trigger_store.routine_store,
             self.task_registry,
@@ -718,6 +722,7 @@ class MainWindow(QMainWindow):
             self.automation_queue_manager,
             self.variable_registry,
             task_dispatcher=self.automation_task_dispatcher,
+            defer_profile_reads=lambda: self.profile_publication.busy,
         )
         self.command_automation_service = AutomationService(
             self.twitch_command_trigger_store.routine_store,
@@ -725,6 +730,7 @@ class MainWindow(QMainWindow):
             self.custom_variable_store,
             self.automation_queue_manager,
             variable_registry=self.variable_registry,
+            defer_profile_reads=lambda: self.profile_publication.busy,
         )
         self._initialize_modules(data_root, routine_store)
         self.custom_event_dispatcher = CustomEventDispatcher(
@@ -789,23 +795,11 @@ class MainWindow(QMainWindow):
                 f"Could not load anonymous AI test diagnostics: {error}",
                 source="AI",
             )
-        try:
-            routine_store.normalize_queue_assignments(
-                queue.queue_id for queue in self.automation_queue_store.queues
-            )
-        except OSError as error:
-            Logger.warning(
-                f"Could not normalize Automation queue assignments: {error}",
-                source="AUTOMATION",
-            )
-        try:
-            self.core_trigger_store.load()
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            self.core_trigger_store.triggers = []
-            Logger.warning(
-                f"Could not load Core automation triggers: {error}",
-                source="AUTOMATION",
-            )
+        self.core_trigger_store.load()
+        self.music_trigger_store.load()
+        self.automation_queue_store.require_assignments(
+            routine.queue_id for routine in routine_store.routines
+        )
         self.automation_timer_scheduler = AutomationTimerScheduler(
             self.core_trigger_store,
             self._handle_timer_automation_event,
@@ -816,15 +810,8 @@ class MainWindow(QMainWindow):
             self.variable_registry,
             self._handle_if_automation_event,
             parent=self,
+            defer_profile_reads=lambda: self.profile_publication.busy,
         )
-        try:
-            self.music_trigger_store.load()
-        except (OSError, ValueError, json.JSONDecodeError) as error:
-            self.music_trigger_store.triggers = []
-            Logger.warning(
-                f"Could not load Music automation triggers: {error}",
-                source="AUTOMATION",
-            )
         self.music_player_service.automation_event.connect(
             self._handle_music_automation_event
         )
@@ -838,7 +825,8 @@ class MainWindow(QMainWindow):
                 f"Could not load Twitch chatter history: {error}",
                 source="TWITCH",
             )
-        self._migrate_and_sync_user_groups()
+        else:
+            self._migrate_and_sync_user_groups()
         try:
             self.session_store.load()
         except (OSError, ValueError, json.JSONDecodeError) as error:
@@ -860,6 +848,11 @@ class MainWindow(QMainWindow):
         self.backup_thread_pool = QThreadPool(self)
         self.backup_thread_pool.setMaxThreadCount(1)
         self._backup_workers: set[BackupJob] = set()
+        self._counter_refresh_deferred = False
+        self._group_save_deferred = False
+        self.twitch_event_trigger_store.defer_first_message_save = lambda: self.profile_publication.busy
+        self.profile_publication.busy_changed.connect(self._profile_publication_busy)
+        self.profile_publication.worker_failed.connect(self._profile_publication_failed)
         self.channel_snapshot_thread_pool.setMaxThreadCount(1)
         self.slash_action_thread_pool = QThreadPool(self)
         self.slash_action_thread_pool.setMaxThreadCount(1)
@@ -870,6 +863,7 @@ class MainWindow(QMainWindow):
         self.ads_action_in_flight = False
         self._ads_action_state = None
         self.channel_snapshot_request_id = 0
+        self._merged_snapshot_viewers: dict[str, tuple[str, int]] = {}
         self._snapshot_ads_revision = self.ads_service.schedule_revision
         self._snapshot_ads_identity = None
         self.channel_snapshot_in_flight = False
@@ -911,6 +905,7 @@ class MainWindow(QMainWindow):
         self._memory_viewer_refreshing = False
         self._memory_viewer_refresh_pending = False
         self.persistence_shutdown_ok = True
+        self.restore_on_exit: RestoreOnExit | None = None
         self.followers_backfilled = False
         self.stream_is_live = False
         self.stream_started_at: datetime | None = None
@@ -2648,6 +2643,7 @@ class MainWindow(QMainWindow):
             self.channel_information_store,
             self.twitch_command_trigger_store,
             self.channel_tabs,
+            publication=self.profile_publication if bound_inventory_for(self.data_root) else None,
         )
         self.channel_information_page.saved.connect(
             self._channel_information_saved
@@ -2702,6 +2698,7 @@ class MainWindow(QMainWindow):
             self.soundboard_relay_config,
             self.soundboard_relay_key,
             self.channel_tabs,
+            publication=self.profile_publication if bound_inventory_for(self.data_root) else None,
         )
         self.channel_tabs.addTab(self.soundboard_page, "Soundboard")
 
@@ -3070,6 +3067,8 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        if self._publish_twitch_command("reset_default", command.default_id):
+            return
         try:
             reset = self.twitch_command_trigger_store.reset_default(command.default_id)
         except (OSError, ValueError) as error:
@@ -3103,6 +3102,7 @@ class MainWindow(QMainWindow):
             variable_registry=self.variable_registry,
             soundboard_store=self.soundboard_store,
             user_groups=self.user_groups,
+            publication=self.profile_publication if bound_inventory_for(self.data_root) else None,
         )
         self.ui.mainStack.addWidget(self.automation_page)
         self.trigger_state_refresh_requested.connect(
@@ -3150,6 +3150,7 @@ class MainWindow(QMainWindow):
                 variable_resolver=self._resolve_task_variables,
                 command_automation=self.command_automation_service,
                 commands_changed=self._refresh_twitch_commands,
+                profile_publication=self.profile_publication if bound_inventory_for(self.data_root) else None,
             )
 
         self.module_registry.register_catalogs(context_factory)
@@ -3356,6 +3357,7 @@ class MainWindow(QMainWindow):
             lambda: self.current_memory_stream_id if self.stream_is_live else "",
             self.twitch_command_trigger_store.routine_store,
             self.automation_page.tabs,
+            publication=self.profile_publication if bound_inventory_for(self.data_root) else None,
         )
         self.counters_page.counters_changed.connect(self.automation_page.refresh)
         self.automation_page.tabs.insertTab(3, self.counters_page, "Counters")
@@ -3376,6 +3378,10 @@ class MainWindow(QMainWindow):
     def _refresh_counters_page(self) -> None:
         if self._shutting_down:
             return
+        if self.profile_publication.busy:
+            self._counter_refresh_deferred = True
+            return
+        self._counter_refresh_deferred = False
         page = getattr(self, "counters_page", None)
         if page is not None:
             page.refresh()
@@ -3682,6 +3688,8 @@ class MainWindow(QMainWindow):
         dialog = TwitchCommandDialog(self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if self._publish_twitch_command("add", **dialog.values()):
+            return
         try:
             command = self.twitch_command_trigger_store.add(**dialog.values())
         except (OSError, TypeError, ValueError) as error:
@@ -3702,6 +3710,8 @@ class MainWindow(QMainWindow):
         command = self._selected_twitch_command()
         template_id = self._selected_default_template_id()
         if command is None and template_id:
+            if self._publish_twitch_command("configure_default", template_id):
+                return
             try:
                 command = self.twitch_command_trigger_store.configure_default(
                     template_id
@@ -3725,6 +3735,8 @@ class MainWindow(QMainWindow):
             self.twitch_command_trigger_store.response_for(command),
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self._publish_twitch_command("update", command.trigger_id, **dialog.values()):
             return
         try:
             updated = self.twitch_command_trigger_store.update(
@@ -3804,6 +3816,11 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        routines = self.twitch_command_trigger_store.routine_store
+        routine = routines.get(command.routine_id)
+        has_other_triggers = bool(routine and set(routine.trigger_ids) - {command.trigger_id})
+        if self._publish_twitch_command("delete", command.trigger_id, delete_routine=not has_other_triggers):
+            return
         try:
             has_other_triggers = bool(
                 self.twitch_event_trigger_store.for_routine(command.routine_id)
@@ -3819,6 +3836,36 @@ class MainWindow(QMainWindow):
             return
         self._refresh_twitch_commands()
         self.automation_page.refresh()
+
+    def _publish_twitch_command(self, action, *args, **kwargs) -> bool:
+        if bound_inventory_for(self.data_root) is None:
+            return False
+        root = self.data_root
+        commands = self.twitch_command_trigger_store
+        routines = commands.routine_store
+        expected = {store.path.relative_to(root).as_posix(): store._storage.loaded_generation()
+                    for store in (commands, routines)}
+        definitions = self.variable_registry.definitions()
+
+        def failed(message: str) -> None:
+            self.twitch_commands_table.setEnabled(True)
+            self.twitch_command_status_label.setText(f"Could not save command: {message}")
+
+        def completed(snapshot) -> None:
+            command = snapshot.adopt(routines, command_store=commands)
+            self.twitch_commands_table.setEnabled(True)
+            self._refresh_twitch_commands(getattr(command, "trigger_id", ""))
+            self.automation_page.refresh()
+            self.twitch_command_status_label.setText("Command change saved.")
+
+        if self.profile_publication.start(lambda: publish_automation_edit(root, lambda: reserve_provider_edit(
+            root, "commands", action, *args, apply_now=True, editor_generations=expected,
+            variable_definitions=definitions, **kwargs,
+        ), ("command_store",)), completed, failed):
+            self.twitch_commands_table.setEnabled(False)
+        else:
+            failed("Another profile change is still in progress.")
+        return True
 
     def _preview_twitch_command(self) -> None:
         text = self.twitch_command_preview_edit.text().strip()
@@ -4868,6 +4915,8 @@ class MainWindow(QMainWindow):
         elif command == "confirmdelete":
             if monotonic() > self.pending_memory_deletions.get(user_id, 0.0):
                 reply = f"{mention} no active deletion request. Use !sallymemory delete first."
+            elif self.profile_publication.busy:
+                reply = f"{mention} a profile update is in progress. Please retry !sallymemory confirmdelete shortly."
             else:
                 self.pending_memory_deletions.pop(user_id, None)
                 try:
@@ -6171,8 +6220,6 @@ class MainWindow(QMainWindow):
                 f"Could not save Twitch activity history: {error}",
                 source="TWITCH",
             )
-            self.activity_entries.insert(0, persisted)
-            del self.activity_entries[ActivityHistoryStore.LIMIT :]
         self._sync_activity_feed()
 
     @Slot()
@@ -7293,9 +7340,34 @@ class MainWindow(QMainWindow):
             "This combines both histories and removes the selected duplicate. Continue?",
         ) is not QMessageBox.StandardButton.Yes:
             return
-        self.chatter_history.merge_records(source_id, target_id)
-        self.user_groups.merge_users(source_id, target_id)
-        self._save_chatter_history()
+        if bound_inventory_for(self.data_root) is None:
+            self.statusBar().showMessage("Viewer Merge requires the active, exclusively owned Hub profile.", 5000)
+            return
+        try:
+            merge = ViewerMerge.capture(self.chatter_history, self.user_groups, source_id, target_id)
+        except (KeyError, ValueError) as error:
+            self.statusBar().showMessage(f"Could not merge viewers: {error}", 5000)
+            return
+
+        def adopt(result) -> None:
+            merge.adopt(self.chatter_history, self.user_groups, result)
+            self._group_save_deferred = True
+            cutoff = self.channel_snapshot_request_id
+            self._merged_snapshot_viewers = {
+                key: (target_id if target == source_id else target, generation)
+                for key, (target, generation) in self._merged_snapshot_viewers.items()
+            }
+            self._merged_snapshot_viewers[source_id] = (target_id, cutoff)
+
+        if not self.profile_publication.start(
+            merge.publish,
+            lambda _: self._select_merged_viewer(target_id),
+            lambda error: self.statusBar().showMessage(f"Could not merge viewers: {error}", 7000),
+            adopt=adopt,
+        ):
+            self.statusBar().showMessage("Another profile update is in progress.", 5000)
+
+    def _select_merged_viewer(self, target_id: str) -> None:
         # This user-initiated flow needs the reconciled rows immediately so it
         # can select the merge target. Snapshot-driven refreshes remain queued
         # and coalesced outside their callback stack.
@@ -7696,6 +7768,10 @@ class MainWindow(QMainWindow):
         if self._snapshot_ads_identity is not None and not self._snapshot_ad_identity_is_current():
             return
         self.last_channel_snapshot = result
+        self._merged_snapshot_viewers = {
+            source: entry for source, entry in self._merged_snapshot_viewers.items()
+            if result.request_id <= entry[1]
+        }
         snapshot = result.snapshot
         self.twitch_module.update_channel_snapshot(snapshot)
         self.variable_registry.notify_changed(
@@ -8110,6 +8186,8 @@ class MainWindow(QMainWindow):
                 if self.session_store.current is not None
                 else ""
             ),
+            merged_ids={source: target for source, (target, cutoff) in self._merged_snapshot_viewers.items()
+                        if result.request_id <= cutoff},
         )
         self._sync_all_observed_user_groups()
         self._refresh_memory_viewer_list()
@@ -8451,14 +8529,20 @@ class MainWindow(QMainWindow):
     def _sync_observed_user_groups(
         self, user_id: str, *, observed_bot: bool = False
     ) -> None:
-        self.user_groups.sync_chatter_record(
+        save = not self.profile_publication.busy and not self._group_save_deferred
+        changed = self.user_groups.sync_chatter_record(
             self.chatter_history,
             user_id,
             observed_bot=observed_bot,
+            save=save,
         )
+        if not save and changed:
+            self._group_save_deferred = True
 
     def _sync_all_observed_user_groups(self) -> None:
-        self.user_groups.sync_all_chatter_records(self.chatter_history)
+        save = not self.profile_publication.busy and not self._group_save_deferred
+        if self.user_groups.sync_all_chatter_records(self.chatter_history, save=save) and not save:
+            self._group_save_deferred = True
 
     def _run_moderation_action(
         self,
@@ -8838,6 +8922,9 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _save_chatter_history(self) -> bool:
+        if self.profile_publication.busy:
+            # The periodic save will run again; do not wait on publication I/O from Qt.
+            return True
         succeeded = True
         try:
             self.chatter_history.save()
@@ -8847,6 +8934,14 @@ class MainWindow(QMainWindow):
                 f"Could not save Twitch chatter history: {error}",
                 source="TWITCH",
             )
+        if succeeded and self._group_save_deferred:
+            try:
+                self.user_groups.save_synced_memberships()
+            except OSError as error:
+                succeeded = False
+                Logger.error(f"Could not save observed viewer groups: {error}", source="TWITCH")
+            else:
+                self._group_save_deferred = False
         try:
             self.session_store.save()
         except OSError as error:
@@ -8855,6 +8950,11 @@ class MainWindow(QMainWindow):
                 f"Could not save Twitch stream sessions: {error}",
                 source="TWITCH",
             )
+        try:
+            self.activity_history.flush_pending()
+        except OSError as error:
+            succeeded = False
+            Logger.error(f"Could not save pending Twitch activity: {error}", source="TWITCH")
         return succeeded
 
     @Slot()
@@ -9045,6 +9145,8 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _create_automatic_backup(self) -> None:
+        if self._shutting_down or self.restore_on_exit is not None:
+            return
         self._start_backup_job(
             lambda: self.release_controller.automatic_backup(
                 enabled=self.settings.automatic_backups_enabled
@@ -9109,6 +9211,9 @@ class MainWindow(QMainWindow):
         )
 
     def _restore_inspected(self, inspection: object) -> None:
+        if bound_inventory_for(self.data_root) is None:
+            self.release_tools_status.setText("Restore requires the active, exclusively owned Hub profile.")
+            return
         dialog = RestoreSelectionDialog(inspection, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self.release_tools_status.setText("Restore cancelled.")
@@ -9122,22 +9227,17 @@ class MainWindow(QMainWindow):
             "Replace Selected Hub Data?",
             "The following current data will be replaced:\n\n"
             f"{names}\n\n"
-            "A safety backup must succeed before restore begins. Continue?",
+            "Hub will close, finish saving the active profile, and create a safety backup. "
+            "Reopen Hub to apply the queued restore. Continue?",
         ) is not QMessageBox.StandardButton.Yes:
             self.release_tools_status.setText("Restore cancelled.")
             return
-        self.release_tools_status.setText("Creating safety backup and restoring…")
+        self.release_tools_status.setText("Closing Hub to prepare Restore…")
         active_stream_id = (
             self.current_memory_stream_id if self.stream_is_live else ""
         )
-        self._start_backup_job(
-            lambda: self.release_controller.restore_backup(
-                inspection.archive,
-                components,
-                active_stream_id=active_stream_id,
-            ),
-            self._restore_finished,
-        )
+        self.restore_on_exit = RestoreOnExit(inspection.archive, components, active_stream_id)
+        self.close()
 
     def _start_backup_job(self, operation, completed, *, quiet: bool = False) -> None:
         worker = BackupJob(operation)
@@ -9188,44 +9288,6 @@ class MainWindow(QMainWindow):
 
     def _manual_backup_finished(self, archive: object) -> None:
         self.release_tools_status.setText(f"Backup created: {archive}")
-
-    def _restore_finished(self, report: object) -> None:
-        self._reload_restored_state()
-        self.release_tools_status.setText(
-            f"Restored {len(report.restored_components)} component(s). "
-            "Restart Hub to apply connection and startup settings completely."
-        )
-
-    def _reload_restored_state(self) -> None:
-        self.automation_queue_manager.clear_all_pending("Hub data was restored.")
-        self.automation_queue_manager.cancel_all_current(
-            "Hub data was restored."
-        )
-        self.twitch_command_trigger_store.routine_store.load()
-        self.twitch_command_trigger_store.load()
-        self.twitch_event_trigger_store.load()
-        self.core_trigger_store.load()
-        for provider in self.trigger_provider_registry.contributions():
-            load = getattr(provider.store, "load", None)
-            if callable(load):
-                load()
-        self.music_trigger_store.load()
-        self.automation_queue_store.load()
-        self.custom_variable_store.load()
-        self.channel_information_store.load()
-        self.chatter_history.load()
-        self.settings = self._load_settings()
-        self._settings_to_controls(self.settings)
-        self._apply_settings(self.settings)
-        self.automation_timer_scheduler.synchronize()
-        self.core_if_trigger_runtime.reset_baselines()
-        self.system_trigger_runtime.stop()
-        self.system_trigger_runtime.start()
-        self.automation_page.refresh()
-        self.counters_page.refresh()
-        self.channel_information_page.load_values()
-        self.chat_user_page.refresh(force=True)
-        self._refresh_twitch_commands()
 
     @Slot()
     def _open_backup_folder(self) -> None:
@@ -9386,13 +9448,53 @@ class MainWindow(QMainWindow):
             },
         }
 
+    @Slot(bool)
+    def _profile_publication_busy(self, busy: bool) -> None:
+        self.centralWidget().setEnabled(not busy)
+        if not busy:
+            self.twitch_event_trigger_store.flush_deferred_first_message()
+            self.core_if_trigger_runtime.resume_profile_reads()
+            if self._counter_refresh_deferred:
+                self._refresh_counters_page()
+            self.automation_task_dispatcher.resume_delivery()
+
+    @Slot()
+    def _profile_publication_failed(self) -> None:
+        inventory = bound_inventory_for(self.data_root)
+        if inventory is not None and inventory.recovery_required:
+            Logger.error("Profile publication was interrupted. Reopen Hub for recovery.", source="DATA")
+            self.close()
+
+    def finish_profile_publication(self) -> None:
+        """Drain Qt ownership handoff before any last save and profile unlock."""
+        self.profile_publication.finish_after_event_loop()
+        if self._shutting_down:
+            return
+        self.automation_page.queue_timer.stop()
+        self.automation_queue_manager.clear_all_pending("Hub is shutting down.")
+        self.automation_queue_manager.cancel_all_current("Hub is shutting down.")
+        self.automation_task_dispatcher.shutdown()
+        inventory = bound_inventory_for(self.data_root)
+        if inventory is not None and inventory.recovery_required:
+            self.persistence_shutdown_ok = False
+            return
+        self.twitch_event_trigger_store.flush_deferred_first_message()
+        if not self._save_chatter_history():
+            self.persistence_shutdown_ok = False
+
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.profile_publication.defer_close():
+            event.ignore()
+            return
         self._shutting_down = True
+        inventory = bound_inventory_for(self.data_root)
+        recover_on_open = inventory is not None and inventory.recovery_required
         self.twitch_manual_chat.shutdown()
         self.ads_service.set_channel_live(False)
         self.custom_event_dispatcher.stop()
         self.system_trigger_runtime.stop()
         self.daily_memory_timer.stop()
+        self.chatter_history_save_timer.stop()
         self._memory_viewer_refresh_timer.stop()
         self.counter_service.unsubscribe_changes(self._counter_change_callback)
         self.custom_variable_store.unsubscribe_changes(
@@ -9419,7 +9521,7 @@ class MainWindow(QMainWindow):
             self.play_audio_task.stop_all()
         except RuntimeError:
             Logger.warning("Hub could not stop all active audio on shutdown.", source="AUTOMATION")
-        if not self._core_closing_fired:
+        if not self._core_closing_fired and not recover_on_open:
             self._core_closing_fired = True
             self._fire_core_automation_event("application.closing")
         discarded_pending += self.automation_queue_manager.clear_all_pending("Hub is shutting down.")
@@ -9429,8 +9531,10 @@ class MainWindow(QMainWindow):
                 source="AUTOMATION",
             )
         self.module_registry.stop_started()
-        self.window_state_store.save(self)
-        if not self._save_chatter_history():
+        if not recover_on_open:
+            self.twitch_event_trigger_store.flush_deferred_first_message()
+            self.window_state_store.save(self)
+        if recover_on_open or not self._save_chatter_history():
             self.persistence_shutdown_ok = False
         self.ai_test_report_flush_timer.stop()
         try:

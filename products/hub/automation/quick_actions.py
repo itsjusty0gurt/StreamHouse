@@ -7,9 +7,7 @@ from uuid import uuid4
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -37,20 +35,13 @@ class QuickActionStore:
         self.path = path or user_data_root() / "automation" / "quick_actions.json"
         self.actions: list[QuickAction] = []
         self.button_size = self.DEFAULT_BUTTON_SIZE
-        self._loaded_legacy = False
+        self._storage = GuardedJsonStore(self.path, self._parse)
 
     def load(self) -> list[QuickAction]:
-        if not json_store_exists(self.path):
-            self.actions = []
-            self.button_size = self.DEFAULT_BUTTON_SIZE
-            return []
-        self._loaded_legacy = False
-        self.actions = load_validated_json(self.path, self._parse)
-        if self._loaded_legacy:
-            self.save()
+        self.actions, self.button_size = self._storage.load() or ([], self.DEFAULT_BUTTON_SIZE)
         return deepcopy(self.actions)
 
-    def _parse(self, payload: object) -> list[QuickAction]:
+    def _parse(self, payload: object) -> tuple[list[QuickAction], str]:
         if not isinstance(payload, dict):
             raise ValueError("Quick Actions must contain a JSON object.")
         version = payload.get("version")
@@ -62,8 +53,7 @@ class QuickActionStore:
                 f"Unsupported Quick Actions version {version}; expected "
                 f"{self.LEGACY_VERSION} or {self.VERSION}."
             )
-        self._loaded_legacy = version == self.LEGACY_VERSION
-        self.button_size = self._clean_button_size(
+        button_size = self._clean_button_size(
             payload.get("button_size", self.DEFAULT_BUTTON_SIZE)
         )
         values = payload.get("actions", [])
@@ -80,12 +70,11 @@ class QuickActionStore:
             for value in values
         ]
         self._validate(actions)
-        return actions
+        return actions, button_size
 
     def save(self) -> None:
         self._validate(self.actions)
-        atomic_write_json(
-            self.path,
+        self._storage.save(
             {
                 "version": self.VERSION,
                 "button_size": self.button_size,

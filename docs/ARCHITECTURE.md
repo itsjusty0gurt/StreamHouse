@@ -241,14 +241,48 @@ resolution must not initiate network work.
 
 Durable stores are domain-owned JSON or protected secret files under the Hub
 data root. Stable IDs connect routines, triggers, queues, counters, Variables,
-groups, and referenced tasks across stores. Writes use atomic JSON helpers and
-current-schema validation. Released old schemas enter isolated migrations;
+groups, and referenced tasks across stores. Guarded Hub JSON writes require a
+validated primary/backup generation, or proven absence for new data, and do
+not repair or promote rejected inputs. Manual, safety, and automatic archives
+recheck the validated profile generation before publication; only verified
+automatic archives count toward automatic retention. Released old schemas enter isolated migrations;
 feature stores do not permanently dual-read old/current formats.
 
-Hub normally uses its existing native Qt preference store. An explicit
-`STREAMHOUSE_DATA_DIR` instead places Hub's Qt preferences in that profile's
-`hub-ui.ini`, without reading or copying native preferences. This is a
-per-launch override, not a migration.
+Under the protected startup boundary, Hub places Qt preferences in the bound
+profile's `hub-ui.ini` without reading or copying native preferences. This is
+profile isolation, not a migration. Qt reads and writes staged INI copies;
+known preference shapes are validated and a failed layout restore blocks
+autosaving the file. Protected DPAPI stores validate and bind to the ciphertext
+generation before replacement or explicit deletion; they do not create
+credential backup copies. The profile manifest records which optional and
+required stores have been established. Missing recorded stores block writable
+startup rather than being treated as new.
+
+Pass 3A adds a Hub-owned recovery coordinator for cold-profile JSON groups.
+The profile manifest authorizes a checksummed journal and records its
+completion; recovery runs before profile binding. Unanchored or completed
+journals cannot replay. Migration, runtime paired-store writes, Restore
+publication, and transfer do not use the coordinator yet. See the
+[Pass 3 protocol](architecture/hub-profile-compatibility-proposal.md#pass-3a-protocol).
+
+Pass 3B's initial migration coordinator activates a verified sibling stage
+without replacing a destination; a separate receipt prevents reimport after
+completion. Windows startup automatically imports supported legacy default
+profiles into an absent current default before starting services. Cleanup
+preserves active recovery evidence and prunes only verifiably owned inactive
+payloads. See the
+[released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix).
+
+Pass 3C uses restart reservations for Restore and durable worker publication
+for portable routine imports. Protected reservations carry their own reader
+capability and only an approved role's DPAPI ciphertext or explicit deletion.
+They do not retain an old secret image or make credentials portable.
+Provider edits can stage definitions and routine links together. Counter
+retirement preserves independent, scrub-aware recovery copies. Live editors
+adopt the worker's verified cache and permissions before enabling editing.
+Window close is deferred while a worker publishes; direct event-loop exit
+drains the worker before Core releases the profile lock. Viewer Merge anchors
+history and memberships together while retaining observations in the live cache.
 
 `BackupManager` owns manifests, hashes, staging, validation, safety backup,
 commit, and rollback. Components and module contributors expose only eligible

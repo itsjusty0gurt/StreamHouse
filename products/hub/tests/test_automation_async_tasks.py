@@ -60,12 +60,61 @@ class Capture:
 
     def execute(self, task, trigger):
         self.results.append((task.name, trigger.context.get("automation.stream_status"),
-                             QThread.currentThread() == QApplication.instance().thread()))
+                             QThread.isMainThread()))
         return TaskExecutionResult(task.task_id, task.task_type, True, "")
 
 
+@pytest.mark.parametrize("retire", [None, "cancel", "shutdown"])
+def test_publication_holds_worker_results_until_owner_can_resume(runtime, retire):
+    _, dispatcher, queues, store, manager, registry, service = runtime
+    started, release = Event(), Event()
+    busy = [False]
+    dispatcher._defer_delivery = lambda: busy[0]
+    outcomes = []
+    capture = Capture()
+    registry.register(capture)
+
+    def read():
+        started.set()
+        assert release.wait(3)
+        return {"id": "fixture"}
+
+    registry.register(GetStreamInformationTask(Mock(prepare_stream_information=lambda: (read, lambda: True))))
+    queue = queues.add("Read")
+    routine = store.add("Read", trigger_id="fixture", queue_id=queue.queue_id)
+    store.add_task(routine.routine_id, task_type="twitch.get_stream_information", name="Read")
+    store.add_task(routine.routine_id, task_type=capture.task_type, name="After read")
+    try:
+        service.publish_trigger(TriggerEvent("fixture", "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=outcomes.append)
+        until(started.is_set)
+        ticket, = dispatcher._active
+        busy[0] = True
+        if retire == "cancel":
+            manager.cancel_current(queue.queue_id)
+        release.set()
+        until(lambda: not dispatcher._active)
+        assert not capture.results and not outcomes
+        assert queue.queue_id in manager.current
+        busy[0] = False  # publication worker and owner-side cache adoption have settled
+        if retire == "shutdown":
+            dispatcher.shutdown()
+        else:
+            dispatcher.resume_delivery()
+        assert len(outcomes) == 1
+        assert outcomes[0].routine_results[0].cancelled == bool(retire)
+        assert not manager.current
+        assert capture.results == ([] if retire else [("After read", "live", True)])
+        dispatcher._finish(ticket, {"id": "duplicate"}, None)
+        dispatcher.resume_delivery()
+        assert len(outcomes) == 1
+    finally:
+        busy[0] = False
+        release.set()
+
+
 def test_queue_resumes_same_routine_and_context_after_other_queue_and_edit(runtime):
-    app, dispatcher, queues, store, manager, registry, service = runtime
+    _, dispatcher, queues, store, manager, registry, service = runtime
     queue, other = queues.add("Read queue"), queues.add("Independent")
     started, release = Event(), Event()
     outcome = []
@@ -73,7 +122,7 @@ def test_queue_resumes_same_routine_and_context_after_other_queue_and_edit(runti
     registry.register(capture)
 
     def read():
-        assert QThread.currentThread() != app.thread()
+        assert not QThread.isMainThread()
         assert not dispatcher.is_owner()
         started.set()
         assert release.wait(3)

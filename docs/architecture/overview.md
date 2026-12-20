@@ -1030,8 +1030,10 @@ it does not own a parallel user, moderation, or counter store. User-defined
 many-to-many memberships use one authoritative `UserGroupStore` v1 domain keyed
 by stable Twitch user and group IDs. Protected system groups and custom groups
 share this store and query service. Bots drives bot filtering; Regulars is
-derived from observed participation. Automatic is not a group and Viewers is a
-display fallback, so neither is persisted as redundant membership. Automation
+derived from observed participation. Viewers is a display fallback; an explicit
+legacy Viewers designation becomes membership of a protected, editable
+Regulars suppression group in the same v1 payload. It blocks local automatic
+classification without changing Twitch roles or bot status. Automation
 stores only the group ID; rename therefore preserves references and deletion
 leaves them visibly unresolved.
 Selected-viewer
@@ -1842,7 +1844,10 @@ Use these rules:
    can publish outputs. Existing immediate-result callers
    keep their contracts via an event-pumping adapter; the queue pump itself
    does not nest an event loop for this operation. The legacy command worker
-   is unchanged. See [ADR 0003](../decisions/0003-automation-task-continuations.md).
+   is unchanged. Durable profile publication also holds owner-side delivery
+   of already-running reads until the publication and cache handoff settle,
+   without granting the worker profile write access. See
+   [ADR 0003](../decisions/0003-automation-task-continuations.md).
 9. Avoid blocking waits. **Core → Wait** accepts literal or Variable-backed
    durations in milliseconds, seconds, or minutes and uses an interruptible
    nested Qt event loop. It pauses only the current routine while the UI and
@@ -1853,6 +1858,115 @@ Use these rules:
    task/routine lifecycle events.
 
 ## Persistence and secrets
+
+Hub's approved [profile compatibility contract](hub-profile-compatibility-proposal.md)
+introduces a writable startup gate. On the Pass 1 branch, Hub admits an empty
+or preflighted marked profile while holding its canonical-profile lock, uses
+`%LOCALAPPDATA%\Streamhouse Hub Profiles\default` for normal launches, and
+binds profile-owned storage and `hub-ui.ini` for the process lifetime without
+exporting its root to child processes. `%LOCALAPPDATA%\Streamhouse` is a
+legacy import source. Pass 1 blocks existing unmarked input and does not
+implement automatic migration or the full per-store write contract. The
+descriptions below of shared path fallback and existing per-store recovery
+remain relevant to callers outside that boundary and to later hardening.
+
+Pass 2's guarded JSON boundary serves Hub settings and module enablement;
+Automation routines (including nested tasks), Variables, queues, Quick Actions,
+and provider trigger definitions (including Timer definitions and Twitch First
+Message state); Counter definitions and per-ID values; Twitch commands,
+External Commands, Channel Information, and viewer/session history; and
+Soundboard, relay configuration, and OBS configuration. Pure inspection
+never mutates either generation. A successful load
+or genuinely new path authorizes the owner to write from the inspected
+primary/backup byte pair. The writer checks both copies again immediately
+before publication; failed loads, stale bytes, and failed commits invalidate
+the permit. Existing validated backups stay pinned in this slice. A backup's
+trigger structure is checked independently of the current routine graph; it
+is never promoted or treated as current. Marked profiles validate these
+owners before writable startup, any restorable archive, or explicit restore.
+Routine assignments to a missing custom queue block startup instead of
+being normalized as if the queue store were authoritative empty data. Missing
+values for an established Counter block writes rather than initializing totals.
+Paired Channel Information/command changes stage against the owners' permits
+and compensate ordinary publication failures. Manual, safety, and automatic
+archives validate marked sources and the staged ZIP, then compare the source
+generation before publishing. A blocked attempt leaves existing archives in
+place. Automatic retention still rotates only verified automatic archives.
+The same publication boundary applies to Hub's four DPAPI files and bound
+`hub-ui.ini`, without a `.bak` for either private format. Each DPAPI owner
+validates the decrypted record before granting a ciphertext-generation permit.
+Qt reads/writes staged INI copies, checks known keys and serialized layout
+headers, and refuses autosave after Qt rejects a layout. Unknown preference
+keys are retained. Window, Live workspace, Raid and Music Player preferences
+share the bound settings owner; Streamhouse AI and unbound native settings
+are unchanged. During the live UI, one worker serializes INI updates; it
+drains the final preference generation after the event loop while the
+profile lock is still held.
+
+The profile manifest's `established-stores-v1` capability records normalized
+store paths, not data or credential hashes. It adopts only present, validated
+files from earlier marked profiles and records new members before publication.
+Explicit secret and Counter deletion retire their entries. Interrupted
+publication can leave a listed member absent and block startup; it never
+silently creates replacement data. No inventory can recover disappearance
+that predates its adoption. Crash-atomic cross-store migration, restore and
+transfer are Pass 3.
+
+Pass 3A implements `products/hub/core/profile_transactions.py`. On startup,
+under the profile lock and before binding writable services, Core replays
+only the immutable journal named by the manifest. Its reader capability is
+required before the first write, and its completion receipt prevents leftover
+journals from replaying. Recovery validates the complete staged JSON graph,
+checks unchanged sources and backup generations, and skips already-applied
+images. Archive creation refuses a pending transaction. The first slice
+exposes a cold-profile coordinator only; the legacy import path, paired
+runtime writers, Restore publication, and transfer are not migrated yet.
+See the [independent Pass 3 slices](hub-profile-compatibility-proposal.md#pass-3-slices).
+
+Pass 3B adds an internal Windows staging and activation coordinator in
+`products/hub/core/profile_migration.py`. This is separate from the in-profile
+transaction journal: the target does not yet exist, and a receipt in a
+reserved sibling directory authorizes only a verified candidate. Hub rejects
+that work directory as a writable profile. A completed receipt prevents
+legacy reimport if the target later disappears. Windows startup uses the
+builder only for supported legacy default input and an absent destination.
+Owned, inactive recovery payloads are cleaned without deleting the completion
+receipt or unknown evidence. See the [released input matrix](hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix).
+
+Pass 3C enables restart-to-apply Restore and durable portable routine import.
+OBS and relay
+configuration/credential pairs share the in-process publication gate with
+those reservations. It prevents a reservation from splitting a live write.
+The separate opt-in protected-pair reservation reuses the coordinator with a
+versioned journal and required reader capability. It accepts only the exact
+OBS or relay pair, validates ciphertext without a staged plaintext copy,
+and uses only the prior digest for the credential's before-state. A null
+replacement explicitly removes that credential on recovery. Their live UI
+writers use the protected pair on a Core worker. Portable import and Restore do
+not target credential files.
+The opt-in JSON reservation also accepts loaded owner permissions for managed
+commands, queue reassignment, and initial Counter publication. It does not
+retire adjacent verified backups or make existing live writers atomic.
+Provider definition and routine-link plans reuse existing owners on detached
+stores. Counter retirement archives both validated value generations with the
+definition before retiring active files; the archive is local to the profile,
+separate from active inventory and portable transfer, and is subject to viewer
+erasure. A bound worker replays its own anchored transaction under the
+publication gate; failed replay blocks guarded readers until cold recovery.
+Editors adopt the same committed models and permits on Qt. Window close is
+deferred during publication, and direct Qt loop exit cannot release profile
+ownership early. Restore anchors after runtime shutdown and preference drain.
+Activity and stream-session stores retain pending observations without waiting
+on the publication gate from Qt. The direct-exit path drains the worker and
+delivers its completed cache handoff before any final observation flush.
+Automatic routine admission retains raw event context in the existing queue
+during publication; Variable materialization and Core If dependency reads
+resume after the worker settles and the caches are adopted.
+Viewer Merge anchors group memberships and management history together. The
+profile worker returns fresh permits; the GUI applies the merge to its live
+records once so observations received during publication are not discarded.
+Older channel snapshots can contribute presence without recreating a removed
+local row. This is not a permanent alias between Twitch account IDs.
 
 `shared.streamhouse_runtime.paths.user_data_root()` currently resolves:
 
@@ -2093,6 +2207,13 @@ version/build, timestamp, backup classification, product-level components,
 current authoritative component schemas, dependencies, and SHA-256 integrity
 checks. Support Bundles never contain backups, and backups never contain logs,
 crash reports, Support Bundles, diagnostic state, or Streamhouse AI data.
+
+Backup creation stops if any established store in the marked profile is
+missing, unreadable, or invalid. Manual preview reports the affected source
+before asking for confirmation. If the profile changes while the archive is
+being prepared, retry after the activity settles; existing files and archives
+are left in place. A recovery copy is never silently substituted for a missing
+live store.
 
 The eligible components are Routines & Dependencies, Commands, Counter
 Definitions, Counter Values, durable `custom.*` Variables, Channel Information,

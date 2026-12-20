@@ -215,6 +215,8 @@ def test_quick_action_v1_data_migrates_without_changing_identity_or_order(
 
     assert [action.action_id for action in actions] == ["first-id", "second-id"]
     assert all(action.color == "" and action.icon == "" for action in actions)
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 1
+    store.save()
     migrated = json.loads(path.read_text(encoding="utf-8"))
     assert migrated["version"] == 2
     assert migrated["button_size"] == "medium"

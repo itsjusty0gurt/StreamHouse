@@ -73,3 +73,11 @@ writes were left on their existing paths.
 The dispatcher is constructed on the GUI thread and remains there. It queries
 Qt's main-thread predicate directly rather than creating Python wrappers for
 Qt-owned thread objects just to compare their identity.
+
+On a protected profile, the queue pump does not admit work during durable
+publication. A suspended read's result (or cancellation) stays with its
+ticket until the publication worker and owner-side cache adoption settle.
+Only then may the owner advance the continuation into store-backed tasks.
+On window close, Core still defers close until publication settles; on direct
+event-loop exit it drains publication first and retires continuations before
+final profile saves. No worker gets profile write authority from a ticket.

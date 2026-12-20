@@ -51,6 +51,689 @@
 
 ## Active development focus
 
+**Automation Stability Pass 2B — reconciliation from `e2f6a3a9` with
+`develop` at `d9d94ea2`.** The isolated integration kept the accepted
+profile write guards, cache adoption, recovery, and UI shutdown ordering.
+The constructor conflicts retained both task continuation wiring and the
+publication admission guard. A gated read regression reproduced premature
+continuation and cancellation delivery during publication. The dispatcher
+now holds those results until the publication and model handoff settle;
+direct event-loop exit retires continuations after publication drains.
+The existing Qt ownership and Windows process-liveness corrections remain
+in place. No Twitch writes or new task families were migrated.
+
+The combined focused check passed **99 tests and 44 subtests**. Before the
+handoff correction, all three new publication ordering cases failed; they
+passed with the correction. Compilation and diff checks passed. Two
+consecutive full regression gates and a fresh isolated packaged check are
+required before publishing. The historical native access-violation cause
+remains separately tracked and unconfirmed.
+
+Full gate 1 passed **2,206 tests and 588 subtests** (16:05, exit 0).
+Gate 2 completed with **2,205 passes, 588 passing subtests, and one failure**
+(16:45, exit 1). In
+`test_refresh_preserves_active_raid_message_and_cards_while_loading`,
+`RaidPage._reflow()` received a `QThread` wrapper from `viewport()` instead
+of a widget; the traceback also reported the native page wrapper deleted.
+Neither run terminated natively. Raid production code and its fixture are
+unchanged from `develop`; a three-test adjacent sequence subsequently passed
+on both the unchanged `develop` and the candidate. That does not prove the
+failure unrelated to accumulated suite state or establish a connection to
+the historical `0xC0000005`. The two-pass requirement remains unmet; no
+fresh package, commit, push, or merge followed. Logs and test ledgers are
+retained in `.test-tmp/async-2b-reconcile/.test-tmp/`.
+
+Acceptance follow-up: the four Raid tests around the failing refresh were
+replayed 16 times per tree in their original order, with deferred deletion
+and explicit collection between cases. Both the reconciled tree and
+unchanged `d9d94ea2` passed all rounds; each page was deleted during fixture
+teardown and each new viewport had the expected widget type. The observed
+worker and GUI `QThread` wrappers reported that Python did not own them in
+both runs. This differs from the earlier native capture, which actually
+recorded wrapper deallocation destroying the GUI thread before a later
+event-loop fault. The observations do not rule out an intermittent binding
+or lifetime defect under full-suite state. A candidate-only bounded mix of
+continuation, publication, MainWindow, OBS completion, Raid, and Account
+tests passed **88 tests and 18 subtests** without triggering the failure-only
+wrapper diagnostics. No new defect sufficient to justify a code change was
+demonstrated.
+
+The bounded debugger-assisted replay then ran the first **1,144 tests**
+in gate 2's original order through the failing Raid refresh: **1,144 tests
+and 254 subtests passed**, 1,062 tests outside the prefix were deselected,
+and the process exited 0 without a native fault (19:20). The live probe
+observed the expected `QWidget` on the target call. It did not hit a wrapper
+mismatch, so there is no native stack or dump for the Raid failure. A
+separate synthetic breakpoint verified the capture path only. The order
+ledger, pytest report, and probe output are retained under
+`.test-tmp/raid-original-order/candidate-valid/` in the primary checkout.
+The original failure remains unexplained. This replay does not count as a
+full gate and does not justify a source change. For the next acceptance
+attempt, retain the failure-only probe for one uninterrupted run of the
+unchanged candidate, and require a second consecutive clean full run and
+fresh isolated packaged acceptance before publication.
+
+The first full headless follow-up stopped before Raid at the Quick Action
+subtest of `test_twitch_read_entry_points_keep_gui_and_another_queue_responsive`
+(785 tests and 203 subtests passed, one subtest failed; no native exit).
+A controlled event-based replay reproduced the same missing success event:
+the independent task completed, but the fixture withheld the mock read
+until queue polling returned. Its original two-second watchdog raised an
+assertion; the worker result was delivered once on the UI thread as a task
+failure, with the publication barrier clear. The fixture now releases the
+read on successful independent task completion, not after queue UI work.
+The held-poll replay passed all four entry-point subtests with the same
+deadline and order assertions. Production dispatch and queue code were not
+changed. Trace evidence is retained under `.test-tmp/raid-original-order/`
+in the primary checkout.
+
+Focused validation then passed **37 tests and 8 subtests**. The repeated
+uninterrupted gate passed the Quick Action test, then stopped with **999
+tests and 254 subtests passed, one failure, no errors or skips and no
+native exit**. The Alpha 0.1 fixture subprocess could not save to its
+randomly named disposable Windows QSettings namespace. That is a separate
+qualification blocker; its cause was not investigated further in this
+pass. The second gate and packaged acceptance did not start. Evidence is
+under `.test-tmp/raid-original-order/full-gates-20261219-150905/gate-1/`.
+
+The Alpha 0.1 failure reproduced in isolation on both unchanged `develop`
+and this candidate. The migration test and QSettings factory were
+byte-identical across the trees. A fresh, independently named HKCU probe
+returned Windows error 5 and QSettings reported `AccessError` under the
+restricted runner, before any shared fixture or retained Qt handle was
+involved. With registry access granted for the headless fixture runs, the
+write probe and all four released Alpha migration cases passed on both
+trees (4 tests each), including frozen-driver validation. The test's UUID
+namespace and `finally` cleanup remain intact; no fixture, assertion,
+registry ACL, production profile, or migration code changed. Comparison
+reports are in `.test-tmp/raid-original-order/alpha-compare-*/`.
+
+With registry access, the next headless full run passed all four release
+fixtures and the earlier Quick Action and Raid cases. Pytest reported
+**2,206 tests and 588 subtests passed** in 34:42; JUnit reported zero
+failures, errors, or skips. The Raid probe saw a `QWidget` and no native
+fault was captured. The diagnostic launcher's 35-minute outer limit
+expired after the pytest summary but before a normal debuggee exit was
+recorded (launcher marker 124). This is an incomplete acceptance gate,
+not a test assertion failure or evidence of a native crash. Gate 2 and
+packaging did not start. Preserve the individual test deadlines on the
+next attempt and allow sufficient time for the process-scoped diagnostic
+launcher itself to observe shutdown. Evidence is under
+`.test-tmp/raid-original-order/full-gates-20261219-163425/gate-1/`.
+
+**2026-12-19 — Pass 2B accepted headlessly, not integrated into `develop`.**
+The unchanged reconciled snapshot passed two consecutive uninterrupted
+full suites, each **2,206 tests and 588 subtests**, with zero failures,
+errors, skips, or native exits. The actual pytest processes and diagnostic
+launchers both exited 0 (27:01 and 25:15). The Raid probe saw the expected
+`QWidget` both times; the historical native fault remains unconfirmed.
+
+The isolated Windows package (Dashboard `Version 0.4.0-alpha — Automation
+Stability Pass 2B`, Windows product/file version `0.3.0-alpha`) ran all
+four signed-out timer fixtures on two launches using a disposable profile.
+Both launches emitted the expected signed-out results and shut down with
+exit 0, clearing their active-session markers. An earlier launch under the
+restricted runner exited `0xC0000005` during Qt startup, before Automation;
+the approved offscreen runs did not reproduce it and do not establish its
+native cause. Separately, **13 tests and 10 subtests** ran existing Automation
+and Qt fixtures with first-party runtime modules loaded directly from the
+same executable's embedded archive. With mocked requests they checked
+queue independence, continuation ordering, publication and cancellation,
+entry-point and context-menu responsiveness, and teardown. These were
+frozen-code checks in the test host, not authenticated executable actions.
+Physical desktop/menu interaction and live Twitch reads were not exercised.
+No production profile, normal distribution, or running application was
+used. Gate reports and the executable manifest are under
+`.test-tmp/raid-original-order/full-gates-20261219-174036/` in the primary
+checkout; packaged logs are under `.test-tmp/packaged-headless-acceptance-*/`
+in the acceptance worktree. Pass 2C has not started.
+
+**Core Data Integrity — integrated into `develop`.** The integration keeps
+the accepted profile and transaction implementation at `1a998753` and the
+Automation context-menu ownership fix already on `develop` at `b0b216de`.
+The merge required no conflict resolution and did not import Automation
+Stability Pass 2B. The separate canonical profile, single-writer lock,
+fail-closed store generations, staged Alpha migration, anchored recovery,
+and verified backup protections are unchanged from the accepted branch.
+
+Integrated validation passed **137 focused tests and 6 subtests**, including
+all six real Qt menu scenarios, and **2,194 tests and 582 subtests** in one
+uninterrupted full run (exit 0, 17:18; no failures, errors, skips, or native
+exits). The full run included the four verified Alpha artifacts. Compilation
+and Git whitespace checks passed. The isolated `Version 0.4.0-alpha — Core
+Data Integrity Integration` package passed two acceptance cases across five
+disposable-profile launches, including startup, interrupted Restore and
+routine transfer recovery, stable linked IDs, unchanged recovery archives,
+and clean shutdown. Windows file and product versions remained `0.3.0-alpha`.
+Normal `dist`, the host installation, and production profiles were untouched.
+
+The historical `0xC0000005` investigation remains separate and unresolved.
+These checks do not establish physical power-loss durability or restart OBS
+development, Automation Stability Pass 2B, or release promotion.
+
+**Core Data Integrity Pass 4 — installed qualification accepted from `c7100580`.**
+Focused qualification passed **136 tests and 3 subtests** using all four
+released Windows executable payloads and a newly frozen migration driver.
+Each released payload generated disposable input using its bundled owners;
+the current migrator preserved the original bytes, stable routine/trigger
+links, Counter and Variable values, native preference projection, and
+same-Windows-identity DPAPI credentials by role. Historical archives were
+restored without credentials. The Alpha 0.1 explicit Viewers behavior
+retained its regular-classification suppression. Frozen startup covered
+one-time import for all four versions, process interruption before and
+after destination activation, and refusal to reimport a missing completed
+destination. These scenarios did not authenticate or exercise live tokens.
+
+Each actual released resolver chose the legacy root and a synthetic write
+there left the distinct current profile, including private preferences,
+unchanged. The isolated, accepted Pass 3D GUI package matched the current
+runtime and repeated **two packaged cases / five launches** on disposable
+profiles, including Restore and routine transfer interruption recovery and
+clean shutdown. Neither test executes a released installer, legacy GUI,
+or an installed shell shortcut.
+
+The full, unpartitioned gate with the release fixtures and frozen migration
+driver passed **2,193 tests and 576 subtests**, exit 0 in 19:25, with no
+failures, errors, skips, or native exits. Python compilation and
+`git diff --check` passed. Run records: `.test-tmp/p4-qual/`.
+
+The previously blocked installed matrix passed in four fresh, offline
+Windows Sandbox guests after approved Sandbox enablement and a host restart.
+All four published installers matched their saved checksums and launched
+through their registered Start Menu shortcuts. The candidate installer was
+compiled in Sandbox with signed Inno Setup 6.7.4, using the release-mode
+Hub bundle from isolated `c7100580` sources. The candidate executable hash
+verified replacement at the installed shortcut target even for `0.3.0-alpha`,
+whose displayed version matches the candidate. All four upgrades opened the
+separate current profile without changing the legacy source. Synthetic
+broadcaster and bot DPAPI bytes were unchanged and each role decrypted under
+the guest identity. All four installed downgrades launched the corresponding
+older executable without changing the current profile snapshot. Candidate
+reinstall and uninstall preserved both profile trees; uninstall removed the
+app and shortcut, and a subsequent reinstall launched cleanly. No installer,
+profile, or shortcut changes were applied to the host Hub.
+
+Installer SHA-256:
+`d35e68138a815f111024acffb15e8e1553b2e968e643528ffe945f40c1a7fcb1`.
+Local guest logs and receipts: `.test-tmp/p4-qual/guest-results/`.
+Installed smoke checks complement, but do not replace, the richer
+artifact-backed data/behavior and interruption checks above. Separate
+legacy portable coverage was resolver-level, not four additional GUI runs.
+These results do not qualify physical power loss, deliberately overriding
+an old executable into the current root, cross-user DPAPI portability,
+or live credentials. The historical native-access-violation cause remains
+unresolved. Pass 4 is not merged into `develop`.
+
+**Core Data Integrity Pass 3D — accepted on the Pass 3 branch.** The final
+candidate passed one uninterrupted full regression gate: **2,190 tests and
+576 subtests**, exit 0, with no failures, errors, skips, or native exits.
+Focused validation passed **196 tests and 12 subtests**. Earlier failed and
+interrupted runs remain recorded below. The historical native Windows
+access violations (`0xC0000005`) remain unresolved; these results do not
+establish their cause or show permanent resolution.
+
+A fresh isolated Windows package from the validated sources passed both
+packaged acceptance cases (**five offscreen launches**) using disposable
+profiles. It verified protected-profile startup and repeat launch, clean
+shutdown, interrupted Restore and routine transfer recovery, stable linked
+IDs, unchanged recovery archives, and idempotent restart. This verifies
+process-interruption recovery, not physical power-loss durability or an
+installer upgrade. The Dashboard identifier is `Version 0.4.0-alpha — Core
+Data Integrity Pass 3D Acceptance`; Windows product and file versions are
+both `0.3.0-alpha`. Local package and evidence: `.test-tmp/p3d-final/`;
+executable SHA-256:
+`02a065305bbaafe1ca69d31d495923f57bf1deb7c79d7889eb80feecee495b8a`.
+Production data and the normal distribution were not touched. Pass 3 is
+not merged into `develop`; Pass 4 has not begun.
+
+**2026-12-13 — Core Data Integrity Pass 3D — acceptance corrections.**
+MainWindow now constructs the publication owner before module registration.
+Protected-profile startup is exercised with the actual catalog and an
+exclusively owned disposable profile, not only an unbound widget fixture.
+
+Activity and stream-session observations update their existing live models
+while publication is busy, then persist with the original guarded generations.
+An unsuccessful or stale flush leaves observations pending; it never reloads
+or overwrites a newer generation. Ordinary close stops the save timer and
+flushes after publication settles. If Qt exits directly, the process drains
+publication and applies its queued cache handoff before attempting the final
+observation saves or releasing profile ownership. Recovery-required profiles
+skip these writes.
+
+The equivalent-wait review covered First Message and group/chatter saves,
+Counter refresh, stream-session transitions, automatic Automation admission
+and queue polling, and Core If reevaluation. Pending automatic routines keep
+their event context in the normal queue; store-backed Variables are read
+after publication. Conditions coalesce pending dependency notifications.
+This does not migrate already-running Automation tasks or certify all
+nested Qt event-loop behavior; those limits remain outside this correction.
+
+The isolated `Version 0.4.0-alpha — Core Data Integrity Pass 3D Acceptance`
+package (`0.3.0-alpha` Windows file and product versions) passed **five**
+offscreen GUI launches and clean shutdowns across a clean protected profile,
+repeat launch, interrupted Restore, interrupted transfer, and repeat
+recovery. The tests verified stable routine/group/trigger links and unchanged
+selected and safety backup bytes. No installer or physical power-loss test
+was run; the recovery result is for process interruption.
+
+The focused migration, persistence, queue, condition and lifecycle gate
+passed **220 tests and 18 subtests**. A separate condition-runtime run passed
+**9 tests**, including the additional publication-resume case. Python
+compilation and `git diff --check` passed.
+
+The uninterrupted full gate **did not pass**. Its first attempt lost the
+terminal session before a final result could be verified. The preserved run
+reached 32% and then exited with Windows access violation `0xC0000005`
+(`-1073741819`) in MainWindow fixture setup while constructing the Twitch
+Account `QNetworkAccessManager` (`account_page.py:236`). Pytest produced no
+final totals or JUnit report; the fault trace is preserved locally in
+`.test-tmp/pass3d-corrections/final-regression/pytest.log`. The Account page
+and its factory are unchanged from `566a66e3`, and the historical records
+include access violations at the same constructor. This does not establish
+the cause of this crash or rule out indirect effects from the current
+changes. At that point Pass 3D was still unaccepted. A targeted baseline
+comparison should retain active test names and native crash diagnostics;
+another uninstrumented full-suite retry would not explain the failure.
+
+The suspended Automation Pass 2B checkpoint `e2f6a3a9` contains an independent
+thread-predicate change *for its existing Pass 2A dispatcher*: it substitutes
+`QThread.isMainThread()` for comparing temporary thread wrappers and rejects
+construction on a worker. The archived native watchpoint shows wrapper
+deallocation destroying Qt's GUI thread before a later `QEventLoop::exec`
+fault. Neither the dispatcher nor its continuation infrastructure exists at
+`566a66e3` or in the Pass 3D corrections. The Qt predicate can be
+used independently at a proven GUI-only call site, but the dispatcher hunk
+cannot be transplanted here, and the Account and Raid constructors do not
+perform that comparison. Remaining wrapper-based checks are not evidence
+that any of them caused the constructor faults. No ownership change or
+Automation continuation code was imported.
+
+The bounded Windows debugger comparison used Python 3.13.14 and
+PySide6/Qt 6.11.1 with separate disposable profiles. Untouched Pass 3C
+(`566a66e3`) printed 761 pass markers before the diagnostic time limit
+stopped the process, with no native fault captured and no pytest summary.
+The Pass 3D replay ended at the baseline's last completed test,
+`test_twitch_event_trigger_executes_connected_routine`. Its 765 cases
+preserved baseline order and included four additional Pass 3D cases. It
+finished with **764 passes, 192 passing subtests, one failure**, exit 1,
+and no native fault captured.
+
+The separate assertion in `test_network_backed_command_runs_off_the_qt_thread`
+was the one-second wait for the mocked stream lookup to start, not the
+responsiveness assertion. The same five-test slice without a debugger
+reproduced the identical assertion on both trees (**4 passes, 1 failure**
+each). The baseline's longer replay passed that test. This demonstrates
+that the assertion failure can occur without the Pass 3D changes; it does
+not establish its cause or connect it to the native exit. The test and its
+deadlines are unchanged. Logs and ledgers are retained under
+`.test-tmp/pass3d-corrections/native-comparison/`. No blind full-suite
+retry was run. The constructor crash mechanism and the full gate remain
+unresolved at that point; that diagnostic step did not build or publish.
+
+**Pass 3D follow-up — command test synchronization and Qt teardown.** A paired
+trace on Pass 3C and Pass 3D showed the command worker starting promptly off
+the GUI thread. Store-backed Variable snapshots and routine preparation took
+roughly 0.9–1.0 seconds before the mocked lookup, straddling the test's
+one-second start assertion. The fixture now uses a local empty registry for
+unrelated ambient providers; the original routine, worker path, deadlines,
+and reply assertion remain. It explicitly checks the lookup is off the GUI
+thread and releases/drains the worker even when an assertion fails. This
+corrects what the test measures; no Twitch runtime change was made.
+
+Both pages construct a page-owned `QNetworkAccessManager` on the GUI thread.
+Account uses a page-bound avatar completion slot and generation checks. Raid
+cancels pending thumbnails on normal shutdown; its standalone test fixture
+only called `processEvents()` after `deleteLater()`. A real Qt probe showed
+the Raid manager was still valid after that fixture had cleaned up its
+temporary storage. The fixture now delivers deferred deletion explicitly.
+Regression coverage checks a pending Raid reply and both managers in
+MainWindow teardown. The Raid fixture runs after the MainWindow constructor
+crash window in the normal suite order, so this defect does not explain that
+earlier crash. No production ownership change was supported by the audit.
+
+Focused validation passed **196 tests and 12 subtests**, exit 0. All 15
+changed Python files compiled and `git diff --check` passed. No product
+changes were added in this follow-up.
+
+One subsequent uninterrupted full gate passed **2,190 tests and 576
+subtests**, exit 0 in 19:40, with no failures, errors, skips, or native
+exits. It used the established runner with both released-binary fixture
+inputs, fault-handler output, and an unfiltered test-order ledger. The
+records are under `.test-tmp/pass3d-corrections/full-after-test-isolation/`.
+The earlier interrupted and failed gates remain part of the record. This
+pass cleared the regression gate but did not establish or resolve
+the historical native crash cause. The existing isolated package still
+matches all nine changed runtime sources; no new package was created for
+these test-only corrections at that stage. A fresh package was then built
+for the final acceptance recorded above.
+
+**2026-12-13 — Core Data Integrity Pass 3D — combined acceptance blocked.**
+Qualification used the clean Pass 3C checkpoint `566a66e3` and disposable
+profiles only. The combined migration, persistence, Restore, transfer,
+shutdown and backup gate passed **217 tests and 22 subtests**, including all
+four published Alpha serialization fixtures. Four additional injected
+disk-full/access-denied cases passed: a failure before the manifest decision
+preserved the old state; failure after the first target publication recovered
+the complete new state. The known-good backup stayed byte-identical.
+
+Two acceptance blockers reproduced:
+
+- **Protected-profile packaged startup:** the isolated Windows build fails
+  during MainWindow module registration. `MainWindow.__init__` calls
+  `_initialize_modules` before it creates `self.profile_publication`. The
+  context factory evaluates that missing attribute when inventory is bound;
+  unbound widget fixtures take the other branch. Both a clean profile and an
+  interrupted-Restore package probe failed to complete; the clean-profile
+  startup log identifies the exact exception site. A source test using
+  real protected-profile admission reproduced `AttributeError: 'MainWindow'
+  object has no attribute 'profile_publication'`. The UI could not be accepted.
+- **Close while publishing:** a controlled Qt probe held the publication
+  gate on the worker and delivered a synthetic Twitch activity save before
+  a queued close. The close did not reach Qt before the watchdog released
+  the gate. `ActivityHistoryStore.add()` synchronously saves via the same
+  guard the worker holds. This is a reproduced event-loop stall, not evidence
+  of profile corruption or a permanent lock deadlock. The regular First
+  Message deferral does not cover this path.
+
+The isolated acceptance executable was built from `566a66e3` with Dashboard
+label `Version 0.4.0-alpha — Core Data Integrity Pass 3D Acceptance`; both
+Windows version fields are `0.3.0-alpha`. It was not accepted or copied to
+the normal distribution output. The newly built frozen startup driver
+(without MainWindow) passed all **four**
+released-Alpha cases, including interrupted activation and repeated launch.
+A second frozen-driver check recovered an interrupted Restore and a subsequent
+routine transfer, preserved the selected archive and safety backup byte for
+byte, and kept the same completed receipt on the next restart. This is
+pre-UI package evidence, not a substitute for opening the actual Hub.
+
+The uninterrupted full regression (`tools/development/run_tests.ps1 -q`,
+with offscreen Qt, disposable data/LocalAppData, and loopback access) passed
+**2,183 tests and 576 subtests** in **16m 27s**, exit code 0. No native exit,
+failure, error, or skip was reported. The two failing acceptance probes were
+run separately against the same source checkpoint and remain blockers.
+
+The process-exit tests and injected I/O errors qualify only their tested
+ordering/recovery boundaries. File contents are flushed before replacement;
+these tests do not prove ordering or persistence of Windows directory and
+volume metadata through a sudden power cut. No power was interrupted and no
+installer qualification, release promotion, merge, or Pass 4 was undertaken.
+The follow-up needs a bound-profile startup regression and a live activity
+save/close regression before rebuilt packaged acceptance. `git diff --check`
+passed; only this status record changed, and it was not committed or pushed.
+
+**2026-12-13 — Core Data Integrity Pass 3C — transactional publication.**
+The implementation connects the paired OBS and relay configuration/DPAPI
+edits, provider definition/routine links (including Twitch First Message state),
+managed command and Channel Information edits, queue deletion/reassignment,
+and Counter creation/deletion to a Core publication worker. Standalone
+fixtures can still exercise unbound stores. Live editors adopt matching
+validated snapshots and write permissions on Qt before accepting another edit;
+a stale editor or plan cannot overwrite newer bytes. Counter retirement
+preserves both validated value generations before removing active files and
+applies viewer erasure to the retained records.
+
+Ordinary window close is deferred without waiting on the GUI thread. The
+application also drains publication workers if the Qt loop exits directly,
+before it releases the canonical profile lock. The Qt close test reproduced a
+related stall when a First Message save tried to take the gate from a Twitch
+callback; the store now defers that save, retains newer in-memory observations
+when it adopts a published cache, and flushes after the worker. A protected
+pair test also caught the old credential permit reporting a legitimate clear
+as a missing file. The successful publisher now loads the authorized retired
+generation with a fresh permit. No credentials are included in portable data.
+
+Viewer Merge was the confirmed remaining paired writer. It now anchors
+history and group memberships together using ADR 0004. The UI adopts both
+permissions and merges the still-live records once instead of replacing the
+cache with a worker snapshot. This retains concurrent source, target, and
+unrelated observations. A snapshot requested before the handoff can still
+contribute presence without recreating the removed row or transferring a
+source account's Twitch roles. This does not create permanent Twitch identity
+aliases. Observations made after capture retain their normal in-memory save
+lifecycle; an abrupt process exit can still lose observations not yet saved.
+
+The bounded review covered provider/routine links, managed Channel Information
+commands, queue reassignment, Counter index/values, and OBS and relay protected
+pairs. The old viewer-group schema migration runs on an isolated staging
+profile. Privacy erasure spans activity, backup copies, and runtime/optional
+services; it is not represented as a reversible paired publication and its
+existing storage contract is unchanged.
+
+The previous live Restore/hot-reload path was removed. Restore now closes Hub,
+creates a safety backup and queues the journal after shutdown writes drain, and
+applies it when Hub is next opened. Transactional routine transfer stages the
+new group, routine, and provider links together. Both UI entry points are enabled.
+
+Pass 3C focused acceptance: 363 persistence tests and 60 subtests; 32
+MainWindow checks with loopback access; and 18 post-cutover Viewer Merge,
+Restore, transfer, and cache checks passed. The restricted MainWindow run
+denied the local Twitch simulator connection (`WinError 10013`); the same
+selection passed with loopback access, without changing the tests. No full
+regression, packaged acceptance, merge, or Pass 3D work was performed.
+
+**2026-12-12 — Core Data Integrity Pass 3B.** Pass 3A was pushed as implementation checkpoint
+`a6191416`, not final acceptance. All four public Alpha installers were
+matched to their published SHA-256 digests and the actual embedded store
+serializers exercised on disposable profiles. The
+[released input matrix](architecture/hub-profile-compatibility-proposal.md#pass-3b-released-input-matrix)
+records compatibility findings. The isolated 3B coordinator stages outside
+the writable destination, checks source and candidate generations, and
+replays only a recorded migration decision. It never replaces an existing
+destination, reimports a missing completed destination, or rewrites the
+legacy source. Core trigger v2 conversion preserves IDs and routine links.
+Interrupted preparation, process exit after the durable decision and after
+activation, stale candidate rejection, and repeat launch behavior have
+focused coverage. The wider focused gate passed **172 tests and 14
+subtests**. The final migration-specific rerun passed **14 tests**, including
+all four artifact-backed cases and the reserved-work-directory source
+guard. Compilation and the diff check passed.
+
+**Follow-up:** the maintainer approved preserving the explicit 0.1 `Viewers`
+choice as the editable, protected **Never auto-classify as Regular** membership
+in the current Twitch group store. The isolated builder projects v8 into
+v9 without `manual_group`, retaining the same user IDs and leaving bot and
+Twitch role precedence unchanged. Releasing the override permits future
+automatic classification. A later v9 file cannot independently recover an
+override that a prior public upgrade already omitted.
+
+The builder now stages recognized owners as a complete candidate, leaves
+legacy archives outside current writable retention, separately checks all
+four DPAPI role paths, and preserves native preferences by comparing both
+source generations and the staged values. Its released-artifact fixtures
+exercise routine/task/trigger/queue IDs, counters, Variables, protected
+credentials, native preferences, and external audio without moving it.
+The combined focused gate passed **213 tests and 41 subtests** (exit 0);
+Python compilation and `git diff --check` passed. It ran all four released
+artifact cases without starting the legacy GUI or authenticating.
+The [recovery evidence contract](architecture/hub-profile-compatibility-proposal.md#recovery-evidence-retention-and-cleanup-contract)
+distinguishes live recovery payloads, completed receipts and abandoned work.
+Windows startup now automatically migrates a supported legacy default only
+when the current default is absent. A frozen qualification driver exercised
+the real pre-service startup path with all four published fixtures, native
+settings isolated, and no UI or provider clients initialized. First launch,
+interruption before/after activation, repeat launch, dependency and DPAPI
+preservation, and refusal to reimport a missing completed destination passed
+in all **4** release cases (exit 0) in the rebuilt driver using the enabled
+default startup path.
+The final focused regression passed **199 tests and 16 subtests** (exit 0),
+with no skips, failures, or native exits. Changed Python files compiled and
+`git diff --check` passed.
+Historical all-eligible archives generated by each release restored into
+disposable current data through the existing Restore path without credentials.
+Cleanup now requires verified ownership and removes the marker last; anchored,
+unverifiable and unrelated evidence is retained. This does not qualify loss of
+power or make existing Restore crash-atomic. No production profile was opened
+or written. Pass 3C has not begun.
+
+**2026-12-11 — Core Data Integrity Pass 3A implementation checkpoint; not
+final acceptance.** Branch `codex/hub-data-integrity-pass-3` starts at accepted
+Pass 2 `2ee1511e`. [ADR 0004](decisions/0004-durable-profile-transactions.md)
+records the manifest-anchored journal and the
+[3A–3D slice boundaries](architecture/hub-profile-compatibility-proposal.md#pass-3-slices).
+The Core coordinator runs against an exclusively held, unbound profile.
+It stages registered JSON primaries, preserves existing recovery copies, and
+replays only the manifest's pending commit before writable startup. Backup
+refuses a profile with a pending commit. Unanchored journals and completed
+receipts cannot replay over later writes. Pass 2 refuses enrolled profiles
+through the required reader capability.
+
+On disposable profiles, the focused gate passed **159 tests and 14 subtests**
+(exit 0). Subprocess termination at preparation, commit, each target
+publication, and completion exercised exact replay, including another
+interruption during recovery. Tests also covered stale/corrupt evidence,
+unexpected generations, blocked backup, and an injected write failure.
+Compilation and `git diff --check` passed. Focused checkpoint review verified
+that recovery precedes runtime profile binding and that ordinary Backup and
+support diagnostics do not export transaction journals. Anchored evidence is
+retained for replay; unanchored and completed evidence is inert and is not
+pruned in 3A. The retained JSON images can contain private user data (base64
+is not encryption); DPAPI files and preferences are not journaled. Before 3C
+enables runtime writers, define disposal of inactive evidence and its handling
+under user deletion without removing evidence needed for recovery. Pass 3B
+migration, 3C writer adoption, and 3D combined qualification are separate
+gates. Existing profiles and other branches were not modified.
+
+**Core Data Integrity Pass 2 — started 2026-12-11.** Development is on
+`codex/hub-data-integrity-pass-2`, based on untouched, accepted Pass 1
+(`c977c663`). The first slice is a non-mutating, typed JSON inspection API
+in the shared storage boundary. It validates the primary and backup
+separately, never promotes a backup, and does not treat rejected data or a
+missing established store as new. It retains a fingerprint of each validated
+generation for the write guard. The caller still supplies authoritative
+membership and any evidence not represented by recognized recovery files.
+This initial classification-only slice passed 42 focused tests, including
+the resolver extracted from the installed public 0.2.1-alpha executable
+without launching its GUI. This initial slice did not qualify Pass 2 on its own.
+Automation Stability Pass 2B is suspended at
+unaccepted checkpoint `e2f6a3a`; Twitch freeze, release promotion, and OBS
+development remain suspended.
+
+**Core Data Integrity Pass 2 — guarded Automation stores.** Queue writes
+and Core, Music, OBS, and Twitch event-trigger writes, including First
+Message state, now use a shared permission tied to the inspected primary and
+backup bytes. Failed loads and stale permissions cannot reset or quarantine
+files, replace backups, or start a trigger link mutation. New saves retain
+an existing known-good backup; the first backup is seeded only by a
+validated prior primary. Normal profile startup uses the same guards for
+validation before writable services. Marked profiles block automatic backup
+and manual restore when sources cannot be validated. Core v2 trigger inputs
+are preserved for the staged migrator rather than being rewritten at runtime.
+Missing custom queues referenced by routines block startup without reassigning
+those routines. Competing guarded writers in the same process cannot both
+publish from one generation.
+The focused gate passed **244 tests and 86 subtests**, exit 0, including
+Hub preflight, the installed legacy package resolver, the guarded stores,
+backup/restore rejection, and existing AI shared-storage consumers. Changed
+Python files compiled and `git diff --check` passed.
+Cross-store crash atomicity, other store owners, and packaged/full validation
+are outside this slice and remain outstanding.
+
+**Core Data Integrity Pass 2 — extended Hub JSON coverage.** The same
+generation-bound guard now covers routines and nested tasks, global Variables,
+Twitch commands and External Commands, Hub settings and module enablement,
+Counter definitions and individual values, Quick Actions, Channel Information,
+viewer and session stores, Soundboard, and the OBS/relay configuration JSON.
+Timer definitions already use the guarded Core trigger store. Rejected inputs
+stay in place; a missing file for a known Counter cannot become zeroed data.
+Routine normalization takes effect in memory but does not publish on load.
+Paired Channel Information and chatter/group writes check all permitted
+generations before publishing and compensate ordinary I/O failures.
+Automatic Backup checks the marked profile before and after staging, checks
+the archive itself, and rotates only verified automatic archives. A failed
+source or unreadable archive cannot consume a healthy archive's retention slot.
+Focused validation: **129 tests and 26 subtests** for Automation, Variables,
+commands' Channel Information writes, and user groups; **88 tests and 14
+subtests** for archive retention, profile preflight, guarded stores, shared
+storage, and OBS; **18 tests** in the MainWindow-focused run (which also
+selected the new persistence regressions); **33 tests and 15 subtests**
+for Soundboard with localhost access; and **254 tests and 68 subtests** for
+settings, Counters, Live workspace, Twitch command/module and history stores,
+and provider triggers and timers. Those final focused runs exited 0 with no
+native exit. Python compilation and `git diff --check` passed. These are
+overlapping focused runs, not the full regression or packaged acceptance gate.
+
+**Core Data Integrity Pass 2 — private stores and restart detection.** All
+four DPAPI owners now require a validated ciphertext generation before
+replacement or explicit deletion; they do not copy secrets into backups.
+Bound Hub preferences stage Qt INI updates and validate typed values and layout
+headers. If Qt rejects an opaque layout during restore, the preference owner
+is blocked from saving, including at shutdown. The profile manifest records
+established stores before their first publication; missing recorded files
+block startup and archive publication even when no recovery copy remains.
+Optional stores are not listed until first use, and explicit deletion retires
+the applicable entry. Focused coverage includes real disposable Windows DPAPI
+rotation and sign-out, stale writes and clears, optional first-run stores,
+restart detection, interrupted publication, and Qt save/restore.
+
+Final coverage audit: the manifest's allowlist covers all primary Hub JSON
+stores, named Counter values, the four protected secret files, and the
+profile-local preferences file. Existing Backup restore publication tracks
+explicitly established or retired members without adding a recovery
+transaction. Session logs, support bundles, runtime markers, user-selected
+external files, the standalone Music Player's data, and Streamhouse AI
+data are not profile stores. Hub still uses its own private INI namespace.
+Final focused runs passed **233 tests and 42 subtests** for persistence,
+startup, authentication, Backup, and preferences, plus **17** selected
+MainWindow/Raid tests. Both runs exited 0 without a native exit. All 59
+changed Python files compiled and `git diff --check` passed.
+
+Remaining: no recovery history can be inferred for files that disappeared
+before inventory adoption, or if the entire profile and its manifest are
+removed. An interruption between reservation and publication
+may block the next launch without changing the original data. There is no
+automatic repair. Crash-atomic multi-store migration, restore and transfer
+remain Pass 3.
+
+**2026-12-11 — Core Data Integrity Pass 2 accepted; not merged.** The first
+acceptance review found a missing-primary settings incident: startup and
+automatic backup refused the damaged source, but manual backup published
+schema-only settings that Restore accepted. Manual, safety, and automatic
+backups now use the same marked-profile source validation and generation
+checks, and validate the staged archive before publication. Manual preview
+explains why a source is blocked. No healthy archive is replaced by a failed
+attempt. Tests cover a missing established settings primary with and without
+its recovery copy, valid and invalid source changes during staging, and
+restoring a healthy archive with the normal safety backup enabled. The
+release Backup/Restore fixture now loads the current settings generation
+before saving; the write guard is unchanged.
+
+Focused validation passed **87 tests and 14 subtests**. The full suite passed
+**2,071 tests and 576 subtests** in one uninterrupted run, exit 0, with no
+failures, errors, skips, or native exits. All 60 changed Python files compiled
+and `git diff --check` passed. The isolated Windows package
+`Version 0.4.0-alpha — Core Data Integrity Pass 2` passed an offscreen cold
+start and restart, both with clean shutdown and persisted preferences. Tests
+executing the bundled startup and backup code verified byte-for-byte
+preservation on rejection and successful restore for all three archive types.
+Windows product/file versions remain `0.3.0-alpha`. Executable SHA-256:
+`2fd6c59a44de65006d3b0c25fc0e6d8cbabfade4f85a27f74a4bdd176718e322`.
+No production profile, normal distribution, or live Twitch session was used.
+Pass 3, release promotion, Twitch freeze, and OBS development remain suspended;
+this is Pass 2 acceptance, not release qualification.
+
+**Core Profile Compatibility Pass 1 — packaged acceptance passed; separate
+from release qualification.** Hub holds the canonical profile mutex before
+admission or writable services. The new default namespace and its Qt settings
+are isolated from legacy defaults. The guard reports incompatible manifests,
+current-schema unknown Twitch events, and detected storage or linkage failures
+without replacing rejected profile data with defaults. The test package
+`Version 0.4.0-alpha — Core Profile Compatibility Pass 1` passed disposable
+fresh default startup and reopen (same manifest, two clean exits, profile-local
+Qt settings), held-mutex rejection, legacy default refusal without an empty
+replacement, and same-schema unsupported Twitch event refusal. Primary,
+backup, and other fixture bytes remained unchanged in the rejected cases.
+The regression fixture executes the path resolver from the installed public
+`0.2.1-alpha` Windows binary; the old GUI was not launched because it uses
+native user settings. See the [approved contract](architecture/hub-profile-compatibility-proposal.md).
+The focused gate passed 53 tests; the full uninterrupted gate passed 2,034
+tests and 551 subtests (exit 0, no failures, errors, skips, or native exits).
+Python compilation and Git whitespace checks passed. The isolated acceptance
+executable reports Windows product/file version `0.3.0-alpha` and SHA-256
+`63124a1a5f51811faf43e20e8ded4a5ac09a8335e7c020611662f4ba4065dc7a`.
+Automatic migration and complete per-store write protection are not implemented
+by Pass 1. The hang investigation remains separate. Twitch freeze, release
+promotion, and OBS development stay suspended.
+
 **2026-12-07 — Critical release blocker: live hang and Twitch trigger data integrity.**
 The installed `0.2.1-alpha` instance briefly opened the newer streaming profile
 on December 6 at 17:24:07 Edmonton time. It rejected valid v4 trigger data that

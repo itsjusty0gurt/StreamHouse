@@ -3,15 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 from uuid import uuid4
 
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
     atomic_write_bytes,
-    atomic_write_json,
-    json_store_exists,
-    load_validated_json,
+    GuardedJsonStore,
 )
 from shared.streamhouse_runtime.paths import user_data_root
 
@@ -116,16 +114,15 @@ class ChatterHistoryStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or user_data_root() / "memory" / "twitch_chatters.json"
+        self._storage = GuardedJsonStore(self.path, self._parse_payload)
         self.records: dict[str, ChatterRecord] = {}
         self.dirty = False
         self.legacy_manual_groups: dict[str, str] = {}
         self.loaded_schema_version = self.VERSION
 
     def load(self) -> None:
-        if not json_store_exists(self.path):
-            return
-        loaded, normalized, legacy_groups, loaded_version = load_validated_json(
-            self.path, self._parse_payload
+        loaded, normalized, legacy_groups, loaded_version = self._storage.load() or (
+            {}, False, {}, self.VERSION,
         )
         self.records = loaded
         self.legacy_manual_groups = legacy_groups
@@ -209,13 +206,19 @@ class ChatterHistoryStore:
         vip_ids: set[str] | frozenset[str] = frozenset(),
         subscriber_ids: set[str] | frozenset[str] = frozenset(),
         session_id: str = "",
+        *,
+        merged_ids: Mapping[str, str] | None = None,
     ) -> None:
         when = observed_at or datetime.now(timezone.utc)
         day = when.astimezone(timezone.utc).date().isoformat()
         for chatter in chatters:
+            user_id = str(chatter.get("user_id", ""))
+            merged_target = (merged_ids or {}).get(user_id)
+            if merged_target and merged_target not in self.records:
+                continue  # An older snapshot must not undo a later removal.
             record = self._observe(
-                str(chatter.get("user_id", "")),
-                str(chatter.get("user_name", "")),
+                merged_target or user_id,
+                "" if merged_target else str(chatter.get("user_name", "")),
                 when,
             )
             if record is not None and record.last_snapshot_day != day:
@@ -224,7 +227,9 @@ class ChatterHistoryStore:
                 self.dirty = True
             if record is not None and session_id:
                 record.session_messages.setdefault(session_id, 0)
-            if record is not None:
+            # An in-flight snapshot for a merged source contributes presence,
+            # not the Twitch username or external roles of a different ID.
+            if record is not None and not merged_target:
                 record.user_login = (
                     str(chatter.get("user_login", "")) or record.user_login
                 )
@@ -800,24 +805,27 @@ class ChatterHistoryStore:
         """Preserve the released v8 input before publishing v9 state."""
         if self.loaded_schema_version != self.LEGACY_VERSION or not self.path.exists():
             return None
+        self._storage.require_current()
         target = self.path.parent / "migrations" / "twitch_chatters-v8-safety.json"
         if not target.exists():
-            atomic_write_bytes(target, self.path.read_bytes())
+            atomic_write_bytes(target, self.path.read_bytes(), before_replace=self._storage.require_current)
         return target
 
     def save(self) -> None:
         if not self.dirty:
             return
-        payload = {
+        self._storage.save(self._payload())
+        self.dirty = False
+        self.loaded_schema_version = self.VERSION
+
+    def _payload(self) -> dict[str, Any]:
+        return {
             "version": self.VERSION,
             "chatters": {
                 user_id: self.management_record(record)
                 for user_id, record in self.records.items()
             },
         }
-        atomic_write_json(self.path, payload)
-        self.dirty = False
-        self.loaded_schema_version = self.VERSION
 
     @staticmethod
     def management_record(record: ChatterRecord) -> dict[str, Any]:

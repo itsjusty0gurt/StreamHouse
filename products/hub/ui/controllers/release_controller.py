@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from products.hub.core.backup import (
@@ -11,6 +12,13 @@ from products.hub.core.backup import (
     RestoreReport,
 )
 from shared.streamhouse_runtime.paths import user_data_root
+
+
+@dataclass(frozen=True)
+class RestoreOnExit:
+    archive: Path
+    components: tuple[BackupComponent, ...]
+    active_stream_id: str = ""
 
 
 class ReleaseController:
@@ -52,18 +60,14 @@ class ReleaseController:
     def inspect_backup(self, archive: Path) -> BackupInspection:
         return self.backups.inspect(archive)
 
-    def restore_backup(
-        self,
-        archive: Path,
-        components: tuple[BackupComponent, ...],
-        *,
-        active_stream_id: str = "",
-    ) -> RestoreReport:
-        return self.backups.restore(
-            archive,
-            components,
-            active_stream_id=active_stream_id,
-        )
-
     def scrub_viewer_data(self, user_id: str) -> int:
         return self.backups.scrub_viewer(user_id)
+
+    def reserve_restore_after_shutdown(self, request: RestoreOnExit, *, shutdown_ok: bool) -> RestoreReport:
+        if not shutdown_ok:
+            from products.hub.core.backup import BackupError
+
+            raise BackupError("Restore was not queued because Hub could not finish saving the active profile.")
+        return self.backups.restore(
+            request.archive, request.components, active_stream_id=request.active_stream_id, stage_for_restart=True,
+        )

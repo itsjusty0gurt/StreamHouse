@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QThreadPool, QTimer
 
 from products.hub.automation.models import TriggerEvent
+from products.hub.automation.routines import RoutineStore
 from products.hub.automation.task_catalog import TWITCH_TASK_METADATA
 from products.hub.automation.variable_providers import twitch_context_provider
 from products.hub.config.twitch import TWITCH_BOT_SCOPES
@@ -56,7 +57,6 @@ from products.hub.twitch.token_store import TwitchTokenStore
 from shared.streamhouse_runtime.json_store import (
     UnsupportedJsonSchemaError,
     json_store_exists,
-    load_validated_json,
 )
 from shared.streamhouse_runtime.logger import Logger
 
@@ -325,29 +325,7 @@ class TwitchModule:
 
     def _load_trigger_store(self) -> None:
         assert self.trigger_store is not None
-        try:
-            self.trigger_store.load()
-        except UnsupportedJsonSchemaError as error:
-            try:
-                removed = self.trigger_store.reset_obsolete_schema()
-            except (OSError, TypeError, ValueError) as reset_error:
-                self.trigger_store.triggers = []
-                Logger.warning(
-                    f"Could not reset obsolete Twitch automation triggers: {reset_error}",
-                    source="TWITCH",
-                )
-            else:
-                Logger.warning(
-                    "Reset obsolete pre-Alpha Twitch automation triggers "
-                    f"and removed {removed} routine link(s): {error}",
-                    source="TWITCH",
-                )
-        except (OSError, TypeError, ValueError) as error:
-            self.trigger_store.triggers = []
-            Logger.warning(
-                f"Could not load Twitch automation triggers: {error}",
-                source="TWITCH",
-            )
+        self.trigger_store.load()
 
     def register(self, context: ModuleContext) -> None:
         self._context = context
@@ -782,13 +760,14 @@ class TwitchModule:
     def _backup_commands_export(self, project_root: object) -> Mapping[str, object]:
         assert self.command_store is not None
         path = Path(project_root) / "twitch" / "commands.json"
-        if json_store_exists(path):
-            payload = load_validated_json(path, self.command_store._parse_payload)
-            return {
-                "version": TwitchCommandTriggerStore.VERSION,
-                "triggers": [asdict(item) for item in payload],
-            }
-        return {"version": TwitchCommandTriggerStore.VERSION, "triggers": []}
+        root = Path(project_root)
+        routines = RoutineStore(root / "automation/routines.json")
+        commands = TwitchCommandTriggerStore(path, routines, self.command_store.variable_registry)
+        payload = commands.load(initialize=False)
+        return {
+            "version": TwitchCommandTriggerStore.VERSION,
+            "triggers": [asdict(item) for item in payload],
+        }
 
     def _backup_commands_validate(self, payload: object) -> None:
         assert self.command_store is not None
@@ -800,11 +779,7 @@ class TwitchModule:
     ) -> Mapping[str, object]:
         assert self.channel_information_store is not None
         path = Path(project_root) / "twitch" / "channel-information.json"
-        information = (
-            load_validated_json(path, self.channel_information_store._parse_payload)
-            if json_store_exists(path)
-            else self.channel_information_store.snapshot()
-        )
+        information = ChannelInformationStore(path).load()
         return {
             "version": ChannelInformationStore.VERSION,
             **asdict(information),

@@ -60,7 +60,7 @@ class TaskDispatcher(QObject):
 
     cancellation_requested = Signal(int)
 
-    def __init__(self, parent=None, *, worker_limit=2):
+    def __init__(self, parent=None, *, worker_limit=2, defer_delivery: Callable[[], bool] | None = None):
         if not QThread.isMainThread():
             raise RuntimeError("Automation task dispatchers must be created on the Qt GUI thread.")
         super().__init__(parent)
@@ -69,6 +69,8 @@ class TaskDispatcher(QObject):
         self._pending = deque()
         self._active = set()
         self._waiting = {}
+        self._parked = {}
+        self._defer_delivery = defer_delivery or (lambda: False)
         self._stopped = False
         self.cancellation_requested.connect(self._cancel, Qt.ConnectionType.QueuedConnection)
 
@@ -111,7 +113,8 @@ class TaskDispatcher(QObject):
         self._pump()
 
     def _pump(self):
-        while self._pending and not self._stopped and len(self._active) < self._limit:
+        while (self._pending and not self._stopped and not self._defer_delivery()
+               and len(self._active) < self._limit):
             ticket, operation = self._pending.popleft()
             waiting = self._waiting.get(ticket)
             if waiting is None:
@@ -125,6 +128,12 @@ class TaskDispatcher(QObject):
             QThreadPool.globalInstance().start(worker)
 
     def _deliver(self, ticket, value, error):
+        if ticket in self._waiting and not self._stopped and self._defer_delivery():
+            # Advancing the coroutine can immediately run a store-backed task.
+            # Retain its result, not a GUI-thread wait on the profile worker.
+            self._parked[ticket] = (value, error)
+            return
+        self._parked.pop(ticket, None)
         waiting = self._waiting.pop(ticket, None)
         if waiting is None:
             return
@@ -134,6 +143,14 @@ class TaskDispatcher(QObject):
         if self._stopped or (cancellation is not None and cancellation.cancelled):
             value, error = None, TaskOperationCancelled()
         resume(value, error)
+
+    def resume_delivery(self):
+        """Called on the owner after publication and its cache handoff settle."""
+        for ticket in tuple(self._parked):
+            result = self._parked.get(ticket)
+            if result is not None:
+                self._deliver(ticket, *result)
+        self._pump()
 
     @Slot(int)
     def _cancel(self, ticket):

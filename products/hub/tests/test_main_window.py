@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QListWidgetItem,
     QMenu,
     QMenuBar,
     QMessageBox,
@@ -67,7 +68,7 @@ from products.hub.twitch.user_groups import (
 )
 from products.hub.twitch.activity_history import PersistedActivity
 from products.hub.automation.routines import RoutineStore
-from products.hub.automation.custom_variables import CustomVariableStore
+from products.hub.automation.variable_registry import VariableRegistry
 from products.hub.counters.models import CounterDefinition
 from products.hub.automation.models import (
     DEFAULT_AUTOMATION_QUEUE_ID,
@@ -298,38 +299,6 @@ class MainWindowTests(unittest.TestCase):
         module_registry.register(self.twitch_module)
         if self._testMethodName == "test_additional_module_tab_joins_primary_navigation":
             module_registry.register(_NavigationTestModule())
-        if self._testMethodName == "test_startup_resets_obsolete_twitch_triggers":
-            routine = self.twitch_command_trigger_store.routine_store.add(
-                "Obsolete Twitch trigger"
-            )
-            self.obsolete_twitch_trigger_id = "obsolete-twitch-trigger"
-            self.twitch_command_trigger_store.routine_store.link_trigger(
-                routine.routine_id,
-                self.obsolete_twitch_trigger_id,
-            )
-            self.obsolete_twitch_routine_id = routine.routine_id
-            self.twitch_event_trigger_store.path.write_text(
-                json.dumps(
-                    {
-                        "version": 3,
-                        "triggers": [
-                            {
-                                "trigger_id": self.obsolete_twitch_trigger_id,
-                                "routine_id": routine.routine_id,
-                                "event_type": "channel.follow",
-                            }
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
-        if self._testMethodName == "test_startup_normalizes_commands_variables_and_channel_information":
-            for path, payload in (
-                (self.twitch_command_trigger_store.path, {"version": 1, "commands": []}),
-                (command_root / "variables.json", {"version": 1, "global": {}}),
-                (command_root / "channel-information.json", {"version": 1}),
-            ):
-                path.write_text(json.dumps(payload), encoding="utf-8")
         self.window = MainWindow(
             window_state_store=self.window_state_store,
             chatter_history_store=self.chatter_history_store,
@@ -375,6 +344,8 @@ class MainWindowTests(unittest.TestCase):
     def test_fixture_destroys_closed_window_and_children_before_storage_cleanup(self) -> None:
         window = self.window
         account = window.twitch_account_page
+        account_network = account._network
+        raid_network = window.raid_page.network
         timer = window.chatter_history_save_timer
         destroyed = []
         window.destroyed.connect(lambda: destroyed.append(True))
@@ -385,6 +356,8 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(destroyed, [True])
         self.assertFalse(isValid(window))
         self.assertFalse(isValid(account))
+        self.assertFalse(isValid(account_network))
+        self.assertFalse(isValid(raid_network))
         self.assertFalse(isValid(timer))
         self.assertTrue(Path(self.twitch_command_directory.name).is_dir())
 
@@ -557,32 +530,28 @@ class MainWindowTests(unittest.TestCase):
             self.window.statusBar().currentMessage(),
         )
 
-    def test_startup_resets_obsolete_twitch_triggers(self) -> None:
-        payload = json.loads(
-            self.twitch_event_trigger_store.path.read_text(encoding="utf-8")
-        )
-        routine = self.twitch_command_trigger_store.routine_store.get(
-            self.obsolete_twitch_routine_id
-        )
+    def test_twitch_trigger_load_does_not_reset_unsupported_data(self) -> None:
+        routines = self.twitch_command_trigger_store.routine_store
+        routine = routines.add("Obsolete Twitch trigger")
+        routines.link_trigger(routine.routine_id, "old-link")
+        path = self.twitch_event_trigger_store.path
+        path.write_text(json.dumps({"version": 3, "triggers": [
+            {"trigger_id": "old-link", "routine_id": routine.routine_id, "event_type": "channel.follow"},
+        ]}), encoding="utf-8")
+        before = (path.read_bytes(), routines.path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "Unsupported Twitch event"):
+            self.window.twitch_module._load_trigger_store()
+        self.assertEqual((path.read_bytes(), routines.path.read_bytes()), before)
+        self.assertIn("old-link", routines.get(routine.routine_id).trigger_ids)
 
-        self.assertEqual(payload["version"], TwitchEventTriggerStore.VERSION)
-        self.assertEqual(payload["triggers"], [])
-        self.assertEqual(
-            payload["first_message"],
-            {
-                "raid_suppression_enabled": True,
-                "raid_suppression_minutes": 3,
-            },
-        )
-        self.assertNotIn(self.obsolete_twitch_trigger_id, routine.trigger_ids)
-
-    def test_startup_settings_boundary_publishes_current_schema(self) -> None:
+    def test_startup_settings_boundary_preserves_unsupported_schema(self) -> None:
         settings_path = Path(self.twitch_command_directory.name) / "settings.json"
         settings_path.write_text(
             json.dumps({"_version": 3, "startup_page": "Logs"}),
             encoding="utf-8",
         )
         self.window.settings_store = SettingsStore(settings_path)
+        before = settings_path.read_bytes()
 
         with patch.object(
             self.window.settings_store,
@@ -591,15 +560,13 @@ class MainWindowTests(unittest.TestCase):
                 self.window.settings_store
             ),
         ):
-            settings = self.window._load_settings()
+            with self.assertRaisesRegex(ValueError, "Unsupported Hub settings"):
+                self.window._load_settings()
 
-        self.assertEqual(settings, AppSettings())
-        self.assertEqual(
-            json.loads(settings_path.read_text(encoding="utf-8"))["_version"],
-            SettingsStore.VERSION,
-        )
+        self.assertEqual(settings_path.read_bytes(), before)
+        self.assertFalse(settings_path.with_suffix(".json.bak").exists())
 
-    def test_startup_normalizes_commands_variables_and_channel_information(self) -> None:
+    def test_startup_initializes_commands_without_rewriting_unset_optional_stores(self) -> None:
         root = Path(self.twitch_command_directory.name)
 
         self.assertEqual(
@@ -608,16 +575,8 @@ class MainWindowTests(unittest.TestCase):
             ],
             TwitchCommandTriggerStore.VERSION,
         )
-        self.assertEqual(
-            json.loads((root / "variables.json").read_text(encoding="utf-8"))["version"],
-            CustomVariableStore.VERSION,
-        )
-        self.assertEqual(
-            json.loads(
-                (root / "channel-information.json").read_text(encoding="utf-8")
-            )["version"],
-            ChannelInformationStore.VERSION,
-        )
+        self.assertFalse((root / "variables.json").exists())
+        self.assertFalse((root / "channel-information.json").exists())
 
     def test_dashboard_connection_action_opens_connections_page(self) -> None:
         self.window.show_dashboard()
@@ -1545,7 +1504,7 @@ class MainWindowTests(unittest.TestCase):
                     worker_qt = []
 
                     def read(*args, **kwargs):
-                        worker_qt.append(QThread.currentThread() == self.application.thread())
+                        worker_qt.append(QThread.isMainThread())
                         began.set()
                         if not released.wait(2):
                             raise AssertionError("GUI stopped processing while the Twitch read was pending")
@@ -1554,20 +1513,21 @@ class MainWindowTests(unittest.TestCase):
                     def completed(*, task, routine, result, **kwargs):
                         if routine.routine_id in (other.routine_id, tested_id):
                             order.append((task.task_type, result.succeeded,
-                                          QThread.currentThread() == self.application.thread()))
+                                          QThread.isMainThread()))
+                            if routine.routine_id == other.routine_id:
+                                # The independent task has run. Queue bookkeeping
+                                # and rendering need not finish before the read returns.
+                                released.set()
 
                     tested_id = routine.routine_id
                     def heartbeat():
                         if not began.is_set():
                             return
                         timer.stop()
-                        try:
-                            self.window.automation_service.publish_trigger(
-                                TriggerEvent("fixture.independent", "test", "fixture", {}), defer=True,
-                            )
-                            page._poll_queues()
-                        finally:
-                            released.set()
+                        self.window.automation_service.publish_trigger(
+                            TriggerEvent("fixture.independent", "test", "fixture", {}), defer=True,
+                        )
+                        page._poll_queues()
 
                     timer = QTimer()
                     timer.timeout.connect(heartbeat)
@@ -4324,8 +4284,10 @@ class MainWindowTests(unittest.TestCase):
         self.twitch_command_trigger_store.configure_default("uptime")
         started = Event()
         release = Event()
+        lookup_on_gui_thread = []
 
         def slow_stream_lookup():
+            lookup_on_gui_thread.append(QThread.isMainThread())
             started.set()
             release.wait(2)
             return None
@@ -4341,12 +4303,19 @@ class MainWindowTests(unittest.TestCase):
             broadcaster_user_id="1",
         )
 
-        before = monotonic()
-        self.assertTrue(self.window._handle_twitch_custom_command(incoming, False))
-        self.assertLess(monotonic() - before, 0.5)
-        self.assertTrue(started.wait(1))
-        release.set()
-        self.window.twitch_module.wait_for_commands(2_000)
+        # The uptime routine uses its own task outputs. Unrelated live
+        # providers snapshot disk-backed state before it reaches the lookup.
+        with patch.object(self.window.command_automation_service, "variable_registry", VariableRegistry()):
+            try:
+                before = monotonic()
+                self.assertTrue(self.window._handle_twitch_custom_command(incoming, False))
+                self.assertLess(monotonic() - before, 0.5)
+                self.assertTrue(started.wait(1))
+                self.assertEqual(lookup_on_gui_thread, [False])
+            finally:
+                release.set()
+                drained = self.window.twitch_module.wait_for_commands(2_000)
+            self.assertTrue(drained)
         self.application.processEvents()
 
         self.window.twitch_service.send_message.assert_called_once_with(
@@ -4425,6 +4394,7 @@ class MainWindowTests(unittest.TestCase):
         self.window.current_memory_stream_id = "stream-456"
 
         with (
+            patch("products.hub.ui.main_window.bound_inventory_for", return_value=object()),
             patch(
                 "products.hub.ui.main_window.RestoreSelectionDialog",
                 return_value=dialog,
@@ -4434,17 +4404,59 @@ class MainWindowTests(unittest.TestCase):
                 "question",
                 return_value=QMessageBox.StandardButton.Yes,
             ),
-            patch.object(self.window, "_start_backup_job") as start_job,
+            patch.object(self.window, "close") as close,
         ):
             self.window._restore_inspected(inspection)
+        close.assert_called_once_with()
+        self.assertEqual(self.window.restore_on_exit.active_stream_id, "stream-456")
+        self.assertEqual(self.window.restore_on_exit.components, (BackupComponent.COUNTER_VALUES,))
 
-        operation = start_job.call_args.args[0]
-        operation()
-        self.release_controller.restore_backup.assert_called_once_with(
-            inspection.archive,
-            (BackupComponent.COUNTER_VALUES,),
-            active_stream_id="stream-456",
-        )
+    def test_bound_restore_requests_close_before_worker_or_live_reload(self) -> None:
+        inspection = Mock(archive=Path("selected.streamhousebackup"))
+        dialog = Mock()
+        dialog.exec.return_value = QDialog.DialogCode.Accepted
+        dialog.selected_components.return_value = (BackupComponent.HUB_SETTINGS,)
+        with (
+            patch("products.hub.ui.main_window.bound_inventory_for", return_value=object()),
+            patch("products.hub.ui.main_window.RestoreSelectionDialog", return_value=dialog),
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+            patch.object(self.window, "close") as close,
+            patch.object(self.window, "_start_backup_job") as start,
+        ):
+            self.window._restore_inspected(inspection)
+        close.assert_called_once_with()
+        start.assert_not_called()
+        self.assertEqual(self.window.restore_on_exit.archive, inspection.archive)
+        self.assertEqual(self.window.restore_on_exit.components, (BackupComponent.HUB_SETTINGS,))
+
+    def test_bound_viewer_merge_hands_the_worker_result_to_the_live_models(self) -> None:
+        source = QListWidgetItem("Source")
+        source.setData(Qt.ItemDataRole.UserRole, "101")
+        self.window.memory_viewer_list.addItem(source)
+        self.window.memory_viewer_list.setCurrentItem(source)
+        self.chatter_history_store.records = {
+            "101": Mock(user_id="101", user_name="Source"),
+            "202": Mock(user_id="202", user_name="Target"),
+        }
+        prepared = Mock()
+        with (
+            patch("products.hub.ui.main_window.bound_inventory_for", return_value=object()),
+            patch("products.hub.ui.main_window.ViewerMerge.capture", return_value=prepared) as capture,
+            patch("products.hub.ui.main_window.QInputDialog.getItem", return_value=("Target (202)", True)),
+            patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes),
+            patch.object(self.window.profile_publication, "start", return_value=True) as start,
+            patch.object(self.window, "_select_merged_viewer") as select,
+        ):
+            self.window._merge_viewer_record()
+            operation, completed, _failed = start.call_args.args
+            self.assertEqual(operation, prepared.publish)
+            result = object()
+            start.call_args.kwargs["adopt"](result)
+            completed(None)
+        capture.assert_called_once_with(self.chatter_history_store, self.window.user_groups, "101", "202")
+        prepared.adopt.assert_called_once_with(self.chatter_history_store, self.window.user_groups, result)
+        self.chatter_history_store.merge_records.assert_not_called()
+        select.assert_called_once_with("202")
 
     def test_memory_buttons_follow_viewer_and_memory_selection(self) -> None:
         buttons = (

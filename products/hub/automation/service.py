@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import replace
@@ -57,6 +58,7 @@ class AutomationService:
         variable_registry: VariableRegistry | None = None,
         *,
         task_dispatcher=None,
+        defer_profile_reads: Callable[[], bool] | None = None,
     ) -> None:
         self.routine_store = routine_store
         self.task_registry = task_registry
@@ -66,6 +68,7 @@ class AutomationService:
         )
         self.variable_registry = variable_registry
         self.task_dispatcher = task_dispatcher
+        self._defer_profile_reads = defer_profile_reads or (lambda: False)
         self.max_routine_depth = 10
         self._next_queue_index = 0
         self._reported_queue_fallbacks: set[tuple[str, str]] = set()
@@ -74,7 +77,9 @@ class AutomationService:
         self, trigger: TriggerEvent, *, defer: bool = False
     ) -> AutomationExecutionResult:
         source_trigger = trigger
-        trigger = self._prepare_trigger(source_trigger)
+        publishing = self._defer_profile_reads()
+        trigger = (replace(source_trigger, context=dict(source_trigger.context))
+                   if publishing else self._prepare_trigger(source_trigger))
         Events.emit("trigger_fired", trigger=trigger)
         Events.emit(
             f"trigger_fired.{trigger.service}.{trigger.trigger_type}",
@@ -84,8 +89,10 @@ class AutomationService:
         for routine in self.routine_store.matching(trigger.trigger_id):
             if routine.routine_id in trigger.routine_ancestry:
                 continue
-            prepared = self._prepare_trigger(source_trigger)
-            routine_result = self._publish_routine(routine, prepared, defer=defer)
+            prepared = trigger if publishing else self._prepare_trigger(source_trigger)
+            routine_result = self._publish_routine(
+                routine, prepared, defer=defer or publishing, capture_at_execution=publishing,
+            )
             results.append(routine_result)
         return AutomationExecutionResult(
             event_id=trigger.event_id,
@@ -94,7 +101,8 @@ class AutomationService:
         )
 
     def _publish_routine(
-        self, routine: RoutineDefinition, trigger: TriggerEvent, *, defer: bool = False
+        self, routine: RoutineDefinition, trigger: TriggerEvent, *, defer: bool = False,
+        capture_at_execution: bool = False,
     ) -> RoutineExecutionResult:
         queue = self.queue_manager.store.resolve(routine.queue_id)
         if routine.queue_id and queue.queue_id != routine.queue_id:
@@ -104,7 +112,7 @@ class AutomationService:
                 Logger.warning("Routine queue unavailable; using Default Queue.", source="AUTOMATION")
         args = (queue.queue_id, routine.routine_id, routine.name, trigger)
         if defer:
-            queued, ready = self.queue_manager.enqueue(*args), None
+            queued, ready = self.queue_manager.enqueue(*args, capture_at_execution=capture_at_execution), None
         else:
             queued, ready = self.queue_manager.submit(*args)
         if not defer:
@@ -150,7 +158,7 @@ class AutomationService:
             Events.emit("automation_queue_item_started", item=item)
             result = await self._execute_routine(
                 routine,
-                item.trigger,
+                self._prepare_trigger(item.trigger) if item.capture_at_execution else item.trigger,
                 self.queue_manager.cancellation_for(item),
             )
             if result.cancelled:
@@ -166,6 +174,8 @@ class AutomationService:
         The UI calls this periodically on Qt's main thread so Qt-based tasks
         remain thread-safe while paused and delayed queues can build a backlog.
         """
+        if self._defer_profile_reads():
+            return ()
         executions: list[AutomationExecutionResult] = []
         started = 0
         queues = tuple(self.queue_manager.store.queues)
@@ -247,10 +257,11 @@ class AutomationService:
             trigger_type=trigger_type,
             context=context or {},
         )
-        trigger = self._prepare_trigger(trigger)
+        publishing = self._defer_profile_reads()
+        trigger = replace(trigger, context=dict(trigger.context)) if publishing else self._prepare_trigger(trigger)
         Events.emit("trigger_fired", trigger=trigger)
         Events.emit(f"trigger_fired.{service}.{trigger_type}", trigger=trigger)
-        result = self._publish_routine(routine, trigger)
+        result = self._publish_routine(routine, trigger, defer=publishing, capture_at_execution=publishing)
         return AutomationExecutionResult(
             event_id=trigger.event_id,
             trigger_id=trigger.trigger_id,

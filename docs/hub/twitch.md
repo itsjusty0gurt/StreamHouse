@@ -249,13 +249,14 @@ template. Custom commands and aliases are never overwritten, and routines that
 read a social Variable are never deleted by social setup.
 
 The command store prepares changes using the normal default-template factories.
-`ChannelInformationStore.save` writes the prepared routine/command files and
-configuration before publishing the committed value. On an ordinary write
-failure, already-written files and their backups are restored; the page keeps
-the draft and displays a row error. This is not a cross-file, crash-recovery
-database transaction: interruption/power loss during a multi-file write remains
-a persistence limitation. Channel Information schema v3, without exposure
-fields, is part of the public Alpha baseline. Older schemas that never shipped
+In the Pass 3C working checkout, a protected profile publishes managed
+routine/command files and Channel Information through the Core journal on a
+worker. The page keeps unrelated drafts and adopts the saved row only when
+publication succeeds. On failure it shows a row error; interrupted anchored
+writes recover at startup. The integrated release has not adopted this path
+yet, and Windows power-loss qualification is outside Pass 3C. Channel
+Information schema v3, without exposure fields, is part of the public Alpha
+baseline. Older schemas that never shipped
 publicly are rejected/reset; any future publicly shipped older schema requires
 an isolated migration. Twitch authentication is unrelated and unchanged.
 
@@ -291,9 +292,11 @@ thread.
   One unified user-group domain stores protected system groups and custom groups
   in `memory/user_groups.json` schema v1. Memberships are many-to-many and keyed
   by stable Twitch user ID. Bots drives chat, memory, and counter bot filtering;
-  Regulars is maintained from observed participation. Automatic was a mode, not
-  a group, and Viewers is the display fallback rather than redundant persisted
-  membership. Renaming a custom group preserves its stable ID; Automation's
+  Regulars is maintained from observed participation. Viewers is the display
+  fallback. Where a legacy profile had explicit Viewers assignments, Users
+  exposes the protected **Never auto-classify as Regular** group: edit its
+  memberships to keep or clear that override. It does not override bot
+  detection or Twitch roles. Renaming a custom group preserves its stable ID; Automation's
   User Is In Group condition references that ID rather than its display name.
 - **Automation > Commands** hosts Twitch command authoring while the Twitch
   module owns command persistence, matching, permissions, cooldowns, context,
@@ -347,8 +350,8 @@ Chatter records require the current management-only schema v9. It persists
 stable identity, observed bot metadata, known Twitch status,
 first/last seen, and aggregate participation counts. It rejects message text,
 message samples, memories/evidence, private notes, and timeline content; schema
-v8 is a released migration input: Hub creates a safety copy, moves useful Bots
-and Regulars assignments into the unified group store, preserves unrelated
+v8 is a released migration input: Hub preserves the original, projects explicit
+Bots, Regulars and Viewers assignments into the unified group store, preserves unrelated
 chatter fields, and then writes only schema v9 without `manual_group`. There is
 no runtime fallback to the old field. Schema v7 was discarded before Alpha
 rather than migrated. Activity history requires schema v2 and uses

@@ -23,7 +23,9 @@ from products.hub.twitch.channel_information import (
     ChannelInformationStore,
     SocialLink,
 )
-from shared.streamhouse_runtime.json_store import JsonStoreCorruptionError
+from shared.streamhouse_runtime.json_store import (
+    JsonStoreCorruptionError, JsonWriteBlocked, UnsupportedJsonSchemaError,
+)
 from products.hub.twitch.default_commands import default_command_definitions
 from products.hub.twitch.models import TwitchBadge, TwitchMessage
 from products.hub.twitch.tasks import SendTwitchChatMessageTask
@@ -176,86 +178,36 @@ class TwitchCommandTriggerStoreTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+        with self.assertRaisesRegex(ValueError, "Unsupported Twitch command"):
             self.store.load()
         self.assertEqual(self.store.triggers, [])
 
-    def test_startup_resets_obsolete_commands_and_publishes_current_schema(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        obsolete = json.dumps({"version": 1, "commands": [{"name": "legacy"}]})
-        self.path.write_text(obsolete, encoding="utf-8")
-        self.path.with_suffix(".json.bak").write_text(obsolete, encoding="utf-8")
-
-        loaded = self.store.load_for_startup()
-
-        self.assertEqual(
-            {trigger.default_id for trigger in loaded},
-            {"uptime", "followage", "accountage", "title", "game", "commands"},
-        )
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 6)
-        self.assertEqual(
-            json.loads(self.path.with_suffix(".json.bak").read_text(encoding="utf-8"))["version"],
-            6,
-        )
-        reloaded = TwitchCommandTriggerStore(
-            self.path, RoutineStore(self.routine_store.path)
-        ).load_for_startup()
-        self.assertEqual(len(reloaded), 6)
-        self.assertEqual(len({trigger.trigger_id for trigger in reloaded}), 6)
-
-    def test_startup_recovers_valid_current_commands_backup(self) -> None:
-        original = self.store.load_for_startup()
-        original_ids = {trigger.trigger_id for trigger in original}
-        self.store.save()
-        self.path.write_text(json.dumps({"version": 1}), encoding="utf-8")
-
-        recovered = TwitchCommandTriggerStore(
-            self.path, RoutineStore(self.routine_store.path)
-        ).load_for_startup()
-
-        self.assertEqual({trigger.trigger_id for trigger in recovered}, original_ids)
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 6)
-
-    def test_startup_repairs_obsolete_commands_backup_without_changing_live(self) -> None:
-        original = self.store.load_for_startup()
-        original_ids = {trigger.trigger_id for trigger in original}
-        live_before = self.path.read_bytes()
-        self.path.with_suffix(".json.bak").write_text(
-            json.dumps({"version": 1}), encoding="utf-8"
-        )
-
-        loaded = TwitchCommandTriggerStore(
-            self.path, RoutineStore(self.routine_store.path)
-        ).load_for_startup()
-
-        self.assertEqual({trigger.trigger_id for trigger in loaded}, original_ids)
-        self.assertEqual(self.path.read_bytes(), live_before)
-        self.assertEqual(
-            json.loads(self.path.with_suffix(".json.bak").read_text(encoding="utf-8"))["version"],
-            6,
-        )
-
-    def test_startup_recovers_corrupt_current_commands_from_current_backup(self) -> None:
-        original = self.store.load_for_startup()
-        original_ids = {trigger.trigger_id for trigger in original}
-        self.store.save()
-        self.path.write_text('{"version": 6, "triggers":', encoding="utf-8")
-
-        loaded = TwitchCommandTriggerStore(
-            self.path, RoutineStore(self.routine_store.path)
-        ).load_for_startup()
-
-        self.assertEqual({trigger.trigger_id for trigger in loaded}, original_ids)
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 6)
-
-    def test_startup_rejects_corrupt_current_commands_with_obsolete_backup(self) -> None:
-        self.path.write_text('{"version": 6, "triggers":', encoding="utf-8")
-        self.path.with_suffix(".json.bak").write_text(
-            json.dumps({"version": 1}), encoding="utf-8"
-        )
-
-        with self.assertRaises(JsonStoreCorruptionError):
-            self.store.load_for_startup()
+    def test_startup_preserves_rejected_commands_and_linked_routines(self) -> None:
+        self.store.load_for_startup()
+        current = self.path.read_bytes()
+        routines = self.routine_store.path.read_bytes()
+        backup = self.path.with_suffix(".json.bak")
+        old = b'{"version": 1, "commands": [{"name": "legacy"}]}'
+        bad = b'{"version": 6, "triggers":'
+        for primary, recovery, error in (
+            (old, old, UnsupportedJsonSchemaError),
+            (old, current, UnsupportedJsonSchemaError),
+            (current, old, UnsupportedJsonSchemaError),
+            (bad, current, JsonStoreCorruptionError),
+            (bad, old, JsonStoreCorruptionError),
+        ):
+            with self.subTest(primary=primary, recovery=recovery):
+                self.path.write_bytes(primary)
+                backup.write_bytes(recovery)
+                store = TwitchCommandTriggerStore(self.path, RoutineStore(self.routine_store.path))
+                with self.assertRaises(error):
+                    store.load_for_startup()
+                with self.assertRaises(JsonWriteBlocked):
+                    store.add("unsafe", "Should not be written")
+                self.assertEqual(self.path.read_bytes(), primary)
+                self.assertEqual(backup.read_bytes(), recovery)
+                self.assertEqual(self.routine_store.path.read_bytes(), routines)
+                self.assertFalse((self.path.parent / "corrupt").exists())
 
     def test_validation_rejects_collisions_reserved_names_and_bad_variables(self) -> None:
         self.store.add("discord", "Community link")
@@ -708,7 +660,7 @@ class TwitchCommandTriggerStoreTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        with self.assertRaisesRegex(ValueError, "discarded pre-alpha schema"):
+        with self.assertRaisesRegex(ValueError, "Unsupported Twitch command"):
             self.store.load()
         self.assertEqual(self.store.triggers, [])
 
