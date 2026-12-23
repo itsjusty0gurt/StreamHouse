@@ -53,6 +53,11 @@ class DryRunTwitchService:
         self.sent_messages.append(SimulatedChatSend(message, as_bot))
         return True
 
+    def prepare_automation_write(self, method, *args, cancellation=None, **kwargs):
+        if method != "send_message":
+            raise ValueError("The command simulator only previews Twitch chat messages.")
+        return lambda: self.send_message(*args, **kwargs), lambda: True
+
     def send_pinned_message(self, message: str) -> tuple[bool, bool]:
         self.sent_messages.append(SimulatedChatSend(message, True))
         return True, True

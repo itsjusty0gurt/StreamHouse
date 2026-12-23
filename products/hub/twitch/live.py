@@ -543,7 +543,8 @@ class TwitchHelixClient:
         headers = self._headers(token)
         headers["Content-Type"] = "application/json"
         payload = self._read_json(
-            Request(self.SEND_URL, data=body, headers=headers, method="POST")
+            Request(self.SEND_URL, data=body, headers=headers, method="POST"),
+            attempts=1,
         )
         results = payload.get("data")
         if not isinstance(results, list) or not results:
@@ -601,7 +602,7 @@ class TwitchHelixClient:
         headers = self._headers(token)
         headers["Content-Type"] = "application/json"
         url = f"{self.BANS_URL}?{urlencode({'broadcaster_id': broadcaster_id, 'moderator_id': moderator_id})}"
-        self._read_json(Request(url, data=body, headers=headers, method="POST"))
+        self._read_json(Request(url, data=body, headers=headers, method="POST"), attempts=1)
 
     def unban_user(
         self,
@@ -1190,7 +1191,8 @@ class TwitchHelixClient:
                 data=json.dumps({"status": status}).encode("utf-8"),
                 headers=headers,
                 method="PATCH",
-            )
+            ),
+            attempts=1,
         )
         results = payload.get("data", [])
         return results[0] if isinstance(results, list) and results else {}

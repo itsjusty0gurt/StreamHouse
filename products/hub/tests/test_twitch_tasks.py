@@ -27,6 +27,14 @@ class FakeTwitchService:
     def prepare_user_information(self, target):
         return lambda: self.get_user_information(target), lambda: True
 
+    def prepare_automation_write(self, method, *args, cancellation=None, **kwargs):
+        def run():
+            if method == "moderate_user":
+                action, target = args
+                return self.moderate_user(action, self.resolve_user_id(target), **kwargs)
+            return getattr(self, method)(*args, **kwargs)
+        return run, lambda: True
+
     def send_message(self, message, *, as_bot=True):
         self.calls.append(("message", message, as_bot))
         return True

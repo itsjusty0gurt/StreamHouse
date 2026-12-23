@@ -165,11 +165,15 @@ class TaskDispatcher(QObject):
         self._deliver(ticket, value, error)
         self._pump()
 
-    def shutdown(self):
-        self._stopped = True
+    def retire_waiters(self):
+        """Cancel existing continuations without releasing in-flight worker slots."""
         self._pending.clear()
         for ticket in tuple(self._waiting):
             self._cancel(ticket)
+
+    def shutdown(self):
+        self._stopped = True
+        self.retire_waiters()
 
 
 def run_task_execution(execution, dispatcher=None):

@@ -320,6 +320,10 @@ class ChannelInformationPageTests(unittest.TestCase):
         tasks = TaskRegistry()
         twitch = Mock()
         twitch.send_message.return_value = True
+        twitch.prepare_automation_write.side_effect = (
+            lambda method, *args, cancellation=None, **kwargs:
+            (lambda: getattr(twitch, method)(*args, **kwargs), lambda: True)
+        )
         register_twitch_tasks(tasks, twitch, command_provider=lambda: self.commands,
                               channel_information_provider=lambda: self.information,
                               variable_registry=registry)

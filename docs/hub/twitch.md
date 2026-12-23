@@ -767,6 +767,15 @@ subtests without interruption. Preview warnings describe the real effects of
 Twitch write tasks; they do not turn Test Selected or Test Routine into a
 simulation.
 
+### Automation write execution (Stability Pass 2C)
+
+The legacy Twitch Automation writes no longer wait on network I/O on the GUI
+thread. The routine keeps its queue position and captured account while it
+waits. If you cancel after a request is sent, Twitch may still apply it;
+check Twitch before trying again. Hub does not retry an ambiguous write.
+Automation Run Ads and Snooze use the same safety guards as the Ad Manager.
+Test Selected and Test Routine still perform real actions when signed in.
+
 ## Planned Hub channel workspace
 
 The planned **Twitch** structure is:

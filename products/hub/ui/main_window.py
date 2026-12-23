@@ -9515,15 +9515,18 @@ class MainWindow(QMainWindow):
         self.automation_queue_manager.cancel_all_current(
             "Hub is shutting down."
         )
-        self.automation_task_dispatcher.shutdown()
+        self.automation_task_dispatcher.retire_waiters()
         self.wait_task.cancel_all()
         try:
             self.play_audio_task.stop_all()
         except RuntimeError:
             Logger.warning("Hub could not stop all active audio on shutdown.", source="AUTOMATION")
-        if not self._core_closing_fired and not recover_on_open:
-            self._core_closing_fired = True
-            self._fire_core_automation_event("application.closing")
+        try:
+            if not self._core_closing_fired and not recover_on_open:
+                self._core_closing_fired = True
+                self._fire_core_automation_event("application.closing")
+        finally:
+            self.automation_task_dispatcher.shutdown()
         discarded_pending += self.automation_queue_manager.clear_all_pending("Hub is shutting down.")
         if discarded_pending:
             Logger.info(

@@ -51,6 +51,31 @@
 
 ## Active development focus
 
+**2026-12-22 — Automation Stability Pass 2C accepted headlessly.** The
+legacy Twitch Automation writes now use ADR 0003 continuations: Chat Send
+and pin, commercial/Snooze, title/category, shoutout, moderation, and
+redemption updates. Sender and destination are pinned, retired work cannot
+start another request in a compound write, and ambiguous failures are not
+retried. Explicit bot-chat 401 recovery may retry once for the same current
+sender and channel. AdsService still owns write exclusion, uncertainty, and
+cooldowns, even if the initiating routine is cancelled. The existing Twitch
+worker helper uses `QThread.isMainThread()`. No profile schema or persistence
+policy changed; publication and cache adoption still gate continuation.
+
+The fresh uninterrupted regression passed **2,222 tests and 588 subtests**
+in 24:20, with zero failures, errors, skips, or native crashes. The pytest
+process and diagnostic launcher both exited 0. On disposable profiles the
+isolated **Version 0.4.0-alpha — Automation Stability Pass 2C** package
+passed two signed-out offscreen launches, expected timer rejections,
+Application Started/Closing, and clean shutdown. Both Windows version
+fields remain `0.3.0-alpha`. Another **17 tests** passed with runtime code
+loaded from the executable, using mocked Twitch requests. Regression and
+build receipts are under `.test-tmp/pass2c-full-20261222-185329/`.
+
+Authenticated Twitch writes and visible desktop acceptance were not run.
+Historical Qt crash causes remain unresolved. Pass 2C is on the feature
+branch only; `develop` and Pass 2D are unchanged.
+
 **2026-12-20 — Automation Stability Pass 2B integrated into `develop`.**
 `develop` fast-forwarded from `d9d94ea2` to the accepted `fa427248` snapshot
 before this documentation-only follow-up. ADR 0003 still owns provider-neutral

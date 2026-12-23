@@ -29,6 +29,9 @@ class CaptureContextTask:
 
 
 class CaptureTwitchService:
+    def prepare_automation_write(self, method, *args, cancellation=None, **kwargs):
+        return lambda: getattr(self, method)(*args, **kwargs), lambda: True
+
     def __init__(self) -> None:
         self.messages: list[str] = []
 

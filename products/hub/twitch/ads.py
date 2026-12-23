@@ -333,6 +333,7 @@ class AdsService:
         *,
         now: datetime | None = None,
         expected_state: AdsState | None = None,
+        prepared_request: Callable[[], dict] | None = None,
     ) -> dict:
         with self._ad_action():
             current = _aware(now or datetime.now(timezone.utc))
@@ -347,7 +348,7 @@ class AdsService:
                 stream_session = state.stream_session
             result, deadline = self._perform_write(
                 state, "commercial",
-                lambda: self.twitch.run_commercial(duration, expected_broadcaster_id=state.broadcaster_id),
+                prepared_request or (lambda: self.twitch.run_commercial(duration, expected_broadcaster_id=state.broadcaster_id)),
                 lambda value: _parse_commercial_deadline(value, now),
                 stream_session=stream_session,
             )
@@ -357,7 +358,8 @@ class AdsService:
                 self._invalidate_write_schedule(state)
             return result
 
-    def snooze(self, *, now: datetime | None = None, expected_state: AdsState | None = None) -> dict:
+    def snooze(self, *, now: datetime | None = None, expected_state: AdsState | None = None,
+               prepared_request: Callable[[], dict] | None = None) -> dict:
         with self._ad_action():
             with self._state_lock:
                 state = self.state
@@ -370,7 +372,7 @@ class AdsService:
                 revision = self.schedule_revision
             result, schedule = self._perform_write(
                 state, "snooze",
-                lambda: self.twitch.snooze_next_ad(expected_broadcaster_id=state.broadcaster_id),
+                prepared_request or (lambda: self.twitch.snooze_next_ad(expected_broadcaster_id=state.broadcaster_id)),
                 lambda value: _parse_schedule(value, now),
             )
             with self._state_lock:
@@ -383,6 +385,28 @@ class AdsService:
 
     def snooze_next_ad(self) -> dict:
         return self.snooze()
+
+    def prepare_automation_write(self, method, *args, cancellation=None):
+        with self._state_lock:
+            state = self.state
+            self._check_write(state, None)
+        request, current = self.twitch.prepare_automation_write(
+            method, *args, cancellation=cancellation, expected_broadcaster_id=state.broadcaster_id,
+        )
+
+        def is_current():
+            return self.state is state and current()
+
+        def work():
+            if not is_current() or (cancellation is not None and cancellation.cancelled):
+                raise AdWriteRejected("Twitch ad request cancelled or broadcaster changed before dispatch.")
+            if method == "run_commercial":
+                return self.run_commercial(*args, expected_state=state, prepared_request=request)
+            if method == "snooze_next_ad":
+                return self.snooze(expected_state=state, prepared_request=request)
+            raise ValueError("Unsupported ad write.")
+
+        return work, is_current
 
     def observe_ad_break(
         self,

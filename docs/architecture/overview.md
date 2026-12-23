@@ -1836,16 +1836,19 @@ Use these rules:
 8. The Core queue pump resumes `TaskOperation` completions on its Qt owner
    thread. Only a provider's prepared I/O closure crosses to a worker;
    task outputs, lifecycle events, branching, and Qt-affine handlers stay on
-   the owner. Two worker reads may be in flight; work waiting for those slots
+   the owner. Two worker operations may be in flight; work waiting for those slots
    still belongs to its original active queue item. The migrated Twitch reads
    are Get Stream Information, Resolve User, Get Follow Relationship, Get User
    Clip, and Get User Information. Provider-side inputs and broadcaster
    credentials are pinned across each task's requests; only current results
-   can publish outputs. Existing immediate-result callers
+   can publish outputs. Pass 2C applies the same continuation to the legacy
+   Twitch write handlers, checking the pinned identity before dispatch and
+   between compound requests. No ambiguous write is retried, and commercial
+   and snooze still use the Ad Manager's shared safety state. Existing immediate-result callers
    keep their contracts via an event-pumping adapter; the queue pump itself
    does not nest an event loop for this operation. The legacy command worker
    is unchanged. Durable profile publication also holds owner-side delivery
-   of already-running reads until the publication and cache handoff settle,
+   of already-running operations until the publication and cache handoff settle,
    without granting the worker profile write access. See
    [ADR 0003](../decisions/0003-automation-task-continuations.md).
 9. Avoid blocking waits. **Core → Wait** accepts literal or Variable-backed

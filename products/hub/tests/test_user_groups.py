@@ -318,6 +318,9 @@ class UserGroupConditionTests(unittest.TestCase):
         calls: list[str] = []
 
         class TwitchService:
+            def prepare_automation_write(self, method, target, *, cancellation=None):
+                return lambda: getattr(self, method)(target), lambda: True
+
             def send_shoutout(self, target: str) -> str:
                 calls.append(target)
                 return target

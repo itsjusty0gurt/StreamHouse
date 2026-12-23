@@ -41,6 +41,11 @@ class SendTwitchChatMessageTask:
         self.variable_registry = variable_registry
 
     def execute(
+        self, task: TaskDefinition, trigger: TriggerEvent,
+    ) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(
         self,
         task: TaskDefinition,
         trigger: TriggerEvent,
@@ -105,10 +110,12 @@ class SendTwitchChatMessageTask:
                 succeeded=False,
                 detail="Message not sent because the rendered message is empty.",
             )
-        succeeded = self.twitch_service.send_message(
-            message,
-            as_bot=bool(task.config.get("as_bot", True)),
-        )
+        try:
+            succeeded = await _complete_write(
+                self.twitch_service, "send_message", message, as_bot=bool(task.config.get("as_bot", True)),
+            )
+        except (HTTPError, OSError, ValueError) as error:
+            return _task_result(task, _write_error(error), False)
         return TaskExecutionResult(
             task_id=task.task_id,
             task_type=task.task_type,
@@ -272,7 +279,7 @@ def _task_result(task: TaskDefinition, detail: str, succeeded: bool = True):
     return TaskExecutionResult(task.task_id, task.task_type, succeeded, detail)
 
 
-async def _complete_read(prepared):
+async def _complete_read(prepared, *, changed="Twitch broadcaster session changed."):
     work, is_current = prepared
 
     def check_current():
@@ -280,7 +287,7 @@ async def _complete_read(prepared):
         if cancellation is not None and cancellation.cancelled:
             raise TaskOperationCancelled(cancellation.reason)
         if not is_current():
-            raise TaskOperationCancelled("Twitch broadcaster session changed.")
+            raise TaskOperationCancelled(changed)
 
     try:
         result = await TaskOperation(work)
@@ -289,6 +296,21 @@ async def _complete_read(prepared):
         raise
     check_current()
     return result
+
+
+async def _complete_write(service, method, *args, **kwargs):
+    return await _complete_read(
+        service.prepare_automation_write(method, *args, cancellation=current_cancellation(), **kwargs),
+        changed="Twitch account changed. Check Twitch before retrying the write.",
+    )
+
+
+def _write_error(error):
+    if (isinstance(error, OSError) and not isinstance(error, HTTPError)) or (
+        isinstance(error, HTTPError) and error.code >= 500
+    ):
+        return "Twitch write could not be verified. Check Twitch before retrying."
+    return str(error)
 
 
 class _ResumableReadTask:
@@ -660,19 +682,24 @@ class TwitchAutomationTask:
         self.variable_resolver = variable_resolver
 
     def execute(
+        self, task: TaskDefinition, trigger: TriggerEvent,
+    ) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(
         self, task: TaskDefinition, trigger: TriggerEvent
     ) -> TaskExecutionResult:
         try:
-            detail = self._execute(task, trigger)
+            detail = await self._execute(task, trigger)
             succeeded = True
         except (HTTPError, URLError, OSError, TypeError, ValueError) as error:
             succeeded = False
-            detail = str(error)
+            detail = _write_error(error)
         return TaskExecutionResult(
             task.task_id, task.task_type, succeeded, detail
         )
 
-    def _execute(self, task: TaskDefinition, trigger: TriggerEvent) -> str:
+    async def _execute(self, task: TaskDefinition, trigger: TriggerEvent) -> str:
         config = task.config
         def render(key: str, default: str = "") -> str:
             template = str(config.get(key, default))
@@ -686,44 +713,45 @@ class TwitchAutomationTask:
                 str(config.get("message", "")),
                 trigger.context,
             )
-            sent, pinned = self.service.send_pinned_message(message)
+            sent, pinned = await _complete_write(self.service, "send_pinned_message", message)
             if not sent or not pinned:
                 raise ValueError(
                     "Twitch could not send and pin the message."
                 )
             return "Sent and pinned Twitch chat message."
         if self.task_type == "twitch.run_commercial":
-            result = self.service.run_commercial(int(config.get("length", 30)))
+            result = await _complete_write(self.service, "run_commercial", int(config.get("length", 30)))
             return str(result.get("message", "Commercial started.")) or "Commercial started."
         if self.task_type == "twitch.snooze_ad":
-            self.service.snooze_next_ad()
+            await _complete_write(self.service, "snooze_next_ad")
             return "Snoozed the next ad by five minutes."
         if self.task_type == "twitch.update_stream_title":
             title = render("title")[:140]
             if not title:
                 raise ValueError("Enter a stream title.")
-            self.service.update_stream_title(title)
+            await _complete_write(self.service, "update_stream_title", title)
             return f'Changed the Twitch stream title to "{title}".'
         if self.task_type == "twitch.update_stream_category":
             category = render("category")
             if not category:
                 raise ValueError("Enter a Twitch category name.")
-            selected = self.service.update_stream_category(category)
+            selected = await _complete_write(self.service, "update_stream_category", category)
             return f'Changed the Twitch stream category to "{selected}".'
         if self.task_type == "twitch.shoutout_user":
             target = render("target")
             if not target:
                 raise ValueError("Enter a Twitch user to shout out.")
-            self.service.send_shoutout(target)
+            await _complete_write(self.service, "send_shoutout", target)
             return "Sent Twitch shoutout."
         if self.task_type == "twitch.moderate_user":
             action = str(config.get("action", "timeout"))
-            user_id = self.service.resolve_user_id(render("user", "{user.id}"))
+            target = render("user", "{user.id}")
             duration = int(config.get("duration_seconds", 600)) if action == "timeout" else None
             message_id = render("message_id", "{chat.message_id}")
-            succeeded = self.service.moderate_user(
+            succeeded = await _complete_write(
+                self.service, "moderate_user",
                 action,
-                user_id,
+                target,
                 duration=duration,
                 reason=render("reason"),
                 message_id="" if message_id == "--" else message_id,
@@ -733,7 +761,7 @@ class TwitchAutomationTask:
             return f"Completed Twitch moderation action: {action}."
         if self.task_type == "twitch.update_redemption":
             status = "FULFILLED" if config.get("action", "fulfill") == "fulfill" else "CANCELED"
-            self.service.update_redemption_status(
+            await _complete_write(self.service, "update_redemption_status",
                 render("reward_id", "{event.reward_id}"),
                 render("redemption_id", "{event.redemption_id}"),
                 status,

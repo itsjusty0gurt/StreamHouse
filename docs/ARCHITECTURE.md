@@ -60,7 +60,9 @@ Automation's queue pump can suspend an in-flight routine at a provider-neutral
 worker I/O, retaining the existing queue reservation, cancellation token, nested
 frames, and Variable context. Pass 2A migrated Twitch Get Stream Information;
 Pass 2B extends the same contract to Resolve User, Get Follow Relationship,
-Get User Clip, and Get User Information. See
+Get User Clip, and Get User Information. Pass 2C moves the remaining direct
+Twitch Automation writes to prepared operations with pinned identities;
+ads retain their shared AdsService safety state. See
 [ADR 0003](decisions/0003-automation-task-continuations.md).
 
 ## Module contracts

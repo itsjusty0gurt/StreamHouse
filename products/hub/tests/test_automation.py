@@ -840,6 +840,10 @@ class SendTwitchChatMessageTaskTests(unittest.TestCase):
     def test_task_renders_trigger_context_and_uses_bot_account(self) -> None:
         twitch_service = Mock()
         twitch_service.send_message.return_value = True
+        twitch_service.prepare_automation_write.side_effect = (
+            lambda method, *args, cancellation=None, **kwargs:
+            (lambda: getattr(twitch_service, method)(*args, **kwargs), lambda: True)
+        )
         handler = SendTwitchChatMessageTask(twitch_service)
         task = TaskDefinition(
             task_id="task-1",

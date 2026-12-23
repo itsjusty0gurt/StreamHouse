@@ -81,3 +81,21 @@ Only then may the owner advance the continuation into store-backed tasks.
 On window close, Core still defers close until publication settles; on direct
 event-loop exit it drains publication first and retires continuations before
 final profile saves. No worker gets profile write authority from a ticket.
+
+## Pass 2C implementation note
+
+Chat send and pin, commercial and snooze, title and category changes,
+shoutout, moderation, and redemption updates use prepared `TaskOperation`
+writes. The provider captures the intended Twitch channel, sender, and
+authentication session before dispatch. A retired operation cannot start
+another request in a compound write; a request already in flight cannot be
+undone. Owner-side completion still waits for profile publication and cache
+adoption. On normal close, existing waiters are retired before the existing
+Application Closing trigger runs; the dispatcher then shuts down.
+
+Automation and the Ad Manager still share AdsService's write and cooldown
+guards. Cancelling a routine does not discard the outcome recorded by that
+service. Ambiguous transport or response failures are not retried. The one
+existing bot-chat recovery retry requires an explicit HTTP 401 and the same
+current sender and destination. The existing worker helper for general and
+Engagement tasks now uses `QThread.isMainThread()`.

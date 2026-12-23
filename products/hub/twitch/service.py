@@ -644,8 +644,13 @@ class TwitchService:
         error_label: str,
         broadcaster_id: str | None = None,
         on_error: Callable[[str], None] | None = None,
+        before_send: Callable[[], None] | None = None,
+        recovery_auth: TwitchAuthService | None = None,
+        helix: TwitchHelixClient | None = None,
     ) -> tuple[bool, str]:
         destination = self.broadcaster_user_id if broadcaster_id is None else broadcaster_id
+        recovery = self.bot_auth if recovery_auth is None else recovery_auth
+        client = self.helix if helix is None else helix
 
         def report_error(detail: str) -> None:
             message = f"{error_label}: {detail}"
@@ -654,8 +659,10 @@ class TwitchService:
             else:
                 on_error(message)
 
+        if before_send is not None:
+            before_send()
         try:
-            message_id = self.helix.send_chat_message(
+            message_id = client.send_chat_message(
                 destination,
                 token.user_id,
                 text,
@@ -663,27 +670,33 @@ class TwitchService:
             )
             return True, str(message_id or "")
         except HTTPError as error:
-            if error.code != 401 or not recover_bot or self.bot_auth is None:
+            if error.code != 401 or not recover_bot or recovery is None:
                 report_error(str(error))
                 return False, ""
             Logger.info(
                 "Bot account token was rejected; attempting one refresh before retrying chat.",
                 source="TWITCH",
             )
-            refreshed = self.bot_auth.recover_unauthorized_and_wait(token)
+            if before_send is not None:
+                before_send()
+            refreshed = recovery.recover_unauthorized_and_wait(token)
             if refreshed is None or refreshed.user_id != token.user_id:
                 report_error("Bot account authentication requires attention.")
                 return False, ""
+            if before_send is not None:
+                before_send()
             try:
-                message_id = self.helix.send_chat_message(
-                    self.broadcaster_user_id,
+                message_id = client.send_chat_message(
+                    destination,
                     refreshed.user_id,
                     text,
                     refreshed,
                 )
             except HTTPError as retry_error:
                 if retry_error.code == 401:
-                    self.bot_auth.reject_unauthorized_token(refreshed)
+                    if before_send is not None:
+                        before_send()
+                    recovery.reject_unauthorized_token(refreshed)
                 report_error(str(retry_error))
                 return False, ""
             except (URLError, OSError, ValueError) as retry_error:
@@ -890,11 +903,15 @@ class TwitchService:
         )
 
     def update_stream_category(self, category: str) -> str:
+        broadcaster_id, token = self._broadcaster_credentials()
+        return self._update_stream_category(self.helix, broadcaster_id, token, category)
+
+    @staticmethod
+    def _update_stream_category(helix, broadcaster_id, token, category, before_write=lambda: None):
         clean_category = category.strip()
         if not clean_category:
             raise ValueError("Enter a Twitch category name.")
-        broadcaster_id, token = self._broadcaster_credentials()
-        matches = self.helix.search_categories(clean_category, token)
+        matches = helix.search_categories(clean_category, token)
         exact = next(
             (
                 item
@@ -913,7 +930,8 @@ class TwitchService:
         category_name = str(selected.get("name", clean_category)).strip()
         if not game_id:
             raise ValueError("Twitch returned an invalid category.")
-        self.helix.update_channel_information(
+        before_write()
+        helix.update_channel_information(
             broadcaster_id,
             {"game_id": game_id},
             token,
@@ -921,17 +939,106 @@ class TwitchService:
         return category_name
 
     def resolve_user_id(self, reference: str) -> str:
+        clean = self._clean_user_reference(reference)
+        if clean.isdigit():
+            return clean
+        _broadcaster_id, token = self._broadcaster_credentials()
+        return self._resolve_user_id(self.helix, token, clean)
+
+    @staticmethod
+    def _resolve_user_id(helix, token, reference):
         clean = reference.strip().lstrip("@")
         if not clean or clean == "--":
             raise ValueError("A Twitch user is required.")
         if clean.isdigit():
             return clean
-        _broadcaster_id, token = self._broadcaster_credentials()
-        user = self.helix.get_user(clean, token)
+        user = helix.get_user(clean, token)
         user_id = str(user.get("id", ""))
         if not user_id:
             raise ValueError(f'Twitch user "{clean}" was not found.')
         return user_id
+
+    def prepare_automation_write(self, method, *args, cancellation=None, expected_broadcaster_id=None, **kwargs):
+        """Capture identity before dispatch; the worker never selects a new account."""
+        broadcaster, token, broadcaster_current = self._automation_read_identity()
+        if broadcaster != token.user_id:
+            raise ValueError("Twitch broadcaster identity is changing. Wait for Twitch to reconnect.")
+        if expected_broadcaster_id is not None and broadcaster != expected_broadcaster_id:
+            raise AdWriteRejected("Twitch broadcaster changed before the ad request.")
+        helix = self.helix
+        chat = method in {"send_message", "send_pinned_message"}
+        as_bot = method == "send_pinned_message" or kwargs.get("as_bot", True)
+        uses_bot, sender = self._selected_chat_identity() if chat and as_bot else (False, token)
+        bot = self.bot_auth if uses_bot else None
+        bot_generation = bot.session_generation if bot is not None else None
+        if chat and (not self.broadcaster_user_id or self.state is not TwitchConnectionState.CONNECTED):
+            raise ValueError("Connect to Twitch before sending a message.")
+        if method in {"moderate_user", "send_shoutout"} and not self.broadcaster_user_id:
+            raise ValueError("Connect your Twitch account before using this action.")
+
+        def current():
+            return (
+                broadcaster_current()
+                and self.helix is helix
+                and (not chat or self.state is TwitchConnectionState.CONNECTED)
+                and (bot is None or (
+                    self.bot_auth is bot and bot.session_generation == bot_generation
+                    and bot.token is not None and bot.token.user_id == sender.user_id
+                ))
+            )
+
+        def check():
+            if not current() or (cancellation is not None and cancellation.cancelled):
+                raise AdWriteRejected("Twitch write cancelled or account changed before it was sent.")
+
+        def work():
+            check()
+            if chat:
+                errors = []
+                sent, message_id = self._send_chat_message_request(
+                    args[0], sender, recover_bot=uses_bot,
+                    error_label="Could not send Twitch message", broadcaster_id=broadcaster,
+                    on_error=errors.append, before_send=check, recovery_auth=bot, helix=helix,
+                )
+                if not sent:
+                    detail = errors[0] if errors else "Twitch send failed."
+                    raise ValueError(f"{detail} Check Twitch before retrying if the outcome is unknown.")
+                if method == "send_message":
+                    return True
+                if not message_id:
+                    raise ValueError("Twitch sent the message without a message ID; it could not be pinned.")
+                check()
+                try:
+                    helix.pin_chat_message(broadcaster, token.user_id, message_id, token)
+                except (HTTPError, OSError, ValueError) as error:
+                    raise ValueError(f"Message sent; pin could not be verified: {error}") from error
+                return True, True
+            if method == "update_stream_title":
+                return helix.update_channel_information(broadcaster, {"title": args[0]}, token)
+            if method == "update_stream_category":
+                return self._update_stream_category(helix, broadcaster, token, args[0], check)
+            if method == "update_redemption_status":
+                return helix.update_redemption_status(broadcaster, *args, token)
+            if method in {"send_shoutout", "moderate_user"}:
+                if method == "send_shoutout" and "moderator:manage:shoutouts" not in token.scopes:
+                    raise ValueError("Twitch permission moderator:manage:shoutouts is required.")
+                target = self._resolve_user_id(helix, token, args[-1])
+                check()
+                if method == "send_shoutout":
+                    helix.send_shoutout(broadcaster, target, token.user_id, token)
+                    return target
+                self._apply_moderation(helix, broadcaster, token, args[0], target, **kwargs)
+                return True
+            if method in {"run_commercial", "snooze_next_ad"}:
+                scope = "channel:edit:commercial" if method == "run_commercial" else "channel:manage:ads"
+                if scope not in token.scopes:
+                    raise AdWriteRejected(f"Reconnect Twitch to grant the required permission: {scope}.")
+                if method == "run_commercial":
+                    return helix.start_commercial(broadcaster, min(max(int(args[0]), 30), 180), token)
+                return helix.snooze_ad(broadcaster, token)
+            raise ValueError("Unsupported prepared Twitch write.")
+
+        return work, current
 
     def resolve_user(self, reference: str) -> dict:
         clean = self._clean_user_reference(reference)
@@ -1088,31 +1195,8 @@ class TwitchService:
             )
             return False
         try:
-            if action in {"timeout", "ban"}:
-                self.helix.ban_user(
-                    self.broadcaster_user_id,
-                    token.user_id,
-                    user_id,
-                    token,
-                    duration=duration if action == "timeout" else None,
-                    reason=reason,
-                )
-            elif action == "unban":
-                self.helix.unban_user(
-                    self.broadcaster_user_id,
-                    token.user_id,
-                    user_id,
-                    token,
-                )
-            elif action == "delete_message" and message_id:
-                self.helix.delete_chat_message(
-                    self.broadcaster_user_id,
-                    token.user_id,
-                    message_id,
-                    token,
-                )
-            else:
-                raise ValueError("Unsupported Twitch moderation action.")
+            self._apply_moderation(self.helix, self.broadcaster_user_id, token, action, user_id,
+                                   message_id=message_id, duration=duration, reason=reason)
         except (HTTPError, URLError, OSError, ValueError) as error:
             self._report_error(
                 f"Twitch moderation failed: {error}",
@@ -1124,6 +1208,18 @@ class TwitchService:
             source="TWITCH",
         )
         return True
+
+    @staticmethod
+    def _apply_moderation(helix, broadcaster, token, action, user_id, *, message_id="", duration=None, reason=""):
+        if action in {"timeout", "ban"}:
+            helix.ban_user(broadcaster, token.user_id, user_id, token,
+                           duration=duration if action == "timeout" else None, reason=reason)
+        elif action == "unban":
+            helix.unban_user(broadcaster, token.user_id, user_id, token)
+        elif action == "delete_message" and message_id:
+            helix.delete_chat_message(broadcaster, token.user_id, message_id, token)
+        else:
+            raise ValueError("Unsupported Twitch moderation action.")
 
     def require_scope(self, scope: str, *, broadcaster_only: bool = False):
         token = self.auth.token if self.auth is not None else None

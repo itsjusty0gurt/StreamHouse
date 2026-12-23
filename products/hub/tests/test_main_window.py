@@ -341,6 +341,20 @@ class MainWindowTests(unittest.TestCase):
             # processEvents() alone does not dispatch their deferred deletes.
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def _mock_automation_chat_send(self) -> None:
+        service = self.window.twitch_service
+        service.send_message = Mock(return_value=True)
+        prepare = service.prepare_automation_write
+
+        def prepare_fixture(method, *args, cancellation=None, **kwargs):
+            if method == "send_message":
+                return lambda: service.send_message(*args, **kwargs), lambda: True
+            return prepare(method, *args, cancellation=cancellation, **kwargs)
+
+        replacement = patch.object(service, "prepare_automation_write", prepare_fixture)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+
     def test_fixture_destroys_closed_window_and_children_before_storage_cleanup(self) -> None:
         window = self.window
         account = window.twitch_account_page
@@ -3147,7 +3161,7 @@ class MainWindowTests(unittest.TestCase):
         self.window.core_trigger_store.add(
             closing.routine_id, "application.closing"
         )
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
 
         self.window.fire_application_started_trigger()
         self.window.fire_application_started_trigger()
@@ -3860,7 +3874,7 @@ class MainWindowTests(unittest.TestCase):
             user_cooldown_seconds=0,
         )
         self.window.twitch_service.channel = "streamhousechannel"
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
         self.window._queue_response_decision = Mock()
 
         self.window.handle_twitch_message(
@@ -3899,7 +3913,7 @@ class MainWindowTests(unittest.TestCase):
         obs_service._current_program_scene = "Gameplay"
         obs_service.state = ObsConnectionState.CONNECTED
         obs_service._identified = True
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
 
         self.window.handle_twitch_message(
             TwitchMessage(
@@ -4293,7 +4307,7 @@ class MainWindowTests(unittest.TestCase):
             return None
 
         self.window.twitch_service.prepare_stream_information = lambda: (slow_stream_lookup, lambda: True)
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
         incoming = TwitchMessage(
             username="Viewer",
             text="!uptime",
@@ -4921,7 +4935,7 @@ class MainWindowTests(unittest.TestCase):
         self.twitch_event_trigger_store.add(
             routine.routine_id, "channel.follow"
         )
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
         event = TwitchEvent(
             subscription_type="channel.follow",
             version="2",
@@ -4967,7 +4981,7 @@ class MainWindowTests(unittest.TestCase):
             routine.routine_id,
             "channel.ban.permanent",
         )
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
         event = TwitchEvent(
             subscription_type="channel.ban",
             version="1",
@@ -5030,7 +5044,7 @@ class MainWindowTests(unittest.TestCase):
                 },
             },
         )
-        self.window.twitch_service.send_message = Mock(return_value=True)
+        self._mock_automation_chat_send()
 
         self.window.module_pages["obs.workspace"].module._handle_event(
             ObsEvent(

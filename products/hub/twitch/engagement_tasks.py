@@ -31,7 +31,7 @@ class _EngagementWorker(QRunnable):
 
 def _off_gui(operation):
     application = QCoreApplication.instance()
-    if application is None or application.thread() != QThread.currentThread():
+    if application is None or not QThread.isMainThread():
         return operation()
     loop = QEventLoop()
     worker = _EngagementWorker(operation)
