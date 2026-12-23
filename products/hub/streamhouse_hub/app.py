@@ -20,7 +20,7 @@ from shared.streamhouse_runtime.qt_settings import (
     ORGANIZATION_NAME,
 )
 from products.hub.core.window_state import WindowStateStore
-from products.hub.version import HUB_VERSION, read_bundled_development_label
+from products.hub.version import HUB_VERSION, read_bundled_development_build
 from products.hub.modules.bootstrap import create_bundled_module_registry
 
 
@@ -94,7 +94,13 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
     """Create and run the Streamhouse Hub desktop application."""
 
     Logger.timer_start("Application startup")
-    development_version_label = read_bundled_development_label()
+    development_build = read_bundled_development_build()
+    if development_build is not None:
+        Logger.info(
+            f"Development build: {development_build.label}; "
+            f"source commit: {development_build.source_commit or 'unavailable'}.",
+            source="APP",
+        )
     window_state = WindowStateStore()
 
     Logger.info(
@@ -121,7 +127,7 @@ def run(diagnostics: DiagnosticsService | None = None) -> None:
         diagnostics_service=diagnostics,
         module_registry=module_registry,
         data_root=data_root,
-        development_version_label=development_version_label,
+        development_version_label=development_build.label if development_build else None,
     )
     if diagnostics is not None:
         diagnostics.checkpoint("MainWindow created")

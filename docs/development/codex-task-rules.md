@@ -71,6 +71,9 @@ the authoritative compatibility policy in
   omit it for a Develop build. The label must read
   `Version <target> — <feature/task or Develop>`. Build official releases
   without either switch so the Dashboard shows only the release version.
+  Development startup diagnostics must record that same embedded label and
+  the full source commit when packaging verified a clean checkout. Do not
+  attribute a dirty or unverifiable build to the checkout's HEAD.
   Never change `HUB_VERSION`, installer metadata, or other release version
   fields merely to label a development/acceptance build.
 - Keep the requested scope. Report unrelated findings rather than implementing

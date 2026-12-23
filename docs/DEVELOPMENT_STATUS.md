@@ -51,6 +51,18 @@
 
 ## Active development focus
 
+**2026-12-23 — Development build identity in startup logs.** The remaining
+production change from the earlier live-session diagnostics branch
+(`00f7c7b`) is carried forward without replacing the newer Twitch credential
+diagnostics. Packaged development builds log their Dashboard label and a full
+source commit only when packaging verified a clean Git checkout; otherwise
+the source commit is reported as unavailable. Official release versioning is
+unchanged. Focused release and path validation passed 41 tests and 10 subtests.
+The metadata generation path distinguished clean and modified checkouts, and
+the isolated offscreen package logged its label and unavailable source commit
+and shut down cleanly on a disposable profile. No authenticated Twitch activity
+was performed.
+
 **2026-12-22 — Automation Stability Pass 2C integrated into `develop`.**
 `develop` fast-forwarded from `558152b4` to the accepted `d966ce6e`
 implementation before this documentation-only follow-up. The integration

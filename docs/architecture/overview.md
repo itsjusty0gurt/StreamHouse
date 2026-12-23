@@ -2350,8 +2350,11 @@ For a packaged Hub development build, supply the target explicitly:
 .\tools\build\build_hub.ps1 -TargetVersion '0.4.0-alpha' -Feature 'Twitch Stream Information (Pass 4)'
 ```
 
-The packager adds a display-only `hub-development-build.json` resource for
-that bundle. Hub reads it before Qt starts and passes its text to the existing
+The packager adds a `hub-development-build.json` resource containing the
+display label and an optional full source commit. The packager includes the
+commit only when the build root is a clean Git checkout (including untracked
+source checks). Hub reads the resource before Qt starts, logs the label and
+source commit (or `unavailable`), and passes the same label to the existing
 Dashboard version label: `Version <target> — Develop` by default, or the
 supplied feature/task name. No environment variable, Git checkout, or user
 settings are needed at launch. Official builds use the existing no-argument
