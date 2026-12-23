@@ -51,6 +51,25 @@
 
 ## Active development focus
 
+**2026-12-22 — Automation Stability Pass 2C integrated into `develop`.**
+`develop` fast-forwarded from `558152b4` to the accepted `d966ce6e`
+implementation before this documentation-only follow-up. The integration
+gate passed **2,222 tests and 588 subtests** in one uninterrupted run
+(24:02), with no failures, errors, skips, or native crashes. Pytest and
+the diagnostic launcher both exited 0. Compilation of the 16 changed
+Python files and `git diff --check` passed.
+
+The isolated **Version 0.4.0-alpha — Automation Stability Pass 2C**
+package matched the accepted code snapshot and passed two signed-out,
+offscreen launches on a disposable profile, including Automation
+startup/shutdown and clean exits. Both Windows version fields remain
+`0.3.0-alpha`. Logs and the package receipt are under
+`.test-tmp/pass2c-full-20261222-233445/`.
+
+Visible desktop acceptance and authenticated Twitch write validation
+remain open. Historical Qt crash causes remain unresolved. Pass 2D
+has not started.
+
 **2026-12-22 — Automation Stability Pass 2C accepted headlessly.** The
 legacy Twitch Automation writes now use ADR 0003 continuations: Chat Send
 and pin, commercial/Snooze, title/category, shoutout, moderation, and
@@ -73,8 +92,7 @@ loaded from the executable, using mocked Twitch requests. Regression and
 build receipts are under `.test-tmp/pass2c-full-20261222-185329/`.
 
 Authenticated Twitch writes and visible desktop acceptance were not run.
-Historical Qt crash causes remain unresolved. Pass 2C is on the feature
-branch only; `develop` and Pass 2D are unchanged.
+Historical Qt crash causes remained unresolved at feature acceptance.
 
 **2026-12-20 — Automation Stability Pass 2B integrated into `develop`.**
 `develop` fast-forwarded from `d9d94ea2` to the accepted `fa427248` snapshot
