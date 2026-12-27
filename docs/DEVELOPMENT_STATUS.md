@@ -51,6 +51,52 @@
 
 ## Active development focus
 
+**2026-12-23 — Automation Stability Pass 2D started from `f376aef3`.**
+An isolated baseline probe confirmed that Launch Application's process check
+and launch, and Close Application's process command, all ran on the Qt GUI
+thread. The first Pass 2D slice moves those operations through ADR 0003,
+preserves the existing external process launcher, and separates the check
+from the launch so a cancelled or retired continuation cannot start the
+second operation. A process check or close command times out after 10 seconds;
+a timed-out close is not retried or reported as successful. No saved tasks
+or protected profile stores changed.
+
+The second slice moves external file tasks, local target and audio path
+preflight, and Python Script process startup and cleanup off the GUI thread.
+File operations resolved within the active profile stay with the existing
+owner behind the publication barrier. Qt desktop and playback objects stay on
+their owner. Script output still reaches Automation through the existing
+validated bridge; cancellation of an awaited child does not roll back any
+side effects it already produced.
+
+Focused validation passed 151 tests and 4 subtests, including owner-thread
+completion, independent queue progression during blocked I/O, cancellation
+before launch or during an awaited script start, and the profile publication
+barrier. No production applications were launched or closed. The uninterrupted
+full suite passed **2,235 tests and 593 subtests** in 24:19, with no failures,
+errors, skips, or native exits. Pytest and the diagnostic launcher both exited
+0. Compilation and `git diff --check` passed. Diagnostic evidence is under
+`.test-tmp/pass2d-full-20261223-002802/`; historical native crash causes remain
+unconfirmed. The 0.4 feature scope remains closed.
+
+The isolated **Version 0.4.0-alpha — Automation Stability Pass 2D** build
+passed two signed-out offscreen launches with clean shutdown. A further
+44 tests passed using runtime modules loaded from the packaged executable.
+Both Windows version fields are `0.3.0-alpha`. Because the build is from
+a verified but uncommitted snapshot, the startup log correctly omits a
+source commit. The package receipt is in the same diagnostic directory.
+
+**2026-12-26 — Pass 2D signed-out desktop acceptance passed.** The same
+isolated package opened on a fresh disposable profile. The Automation Add
+Task menu and its Core submenu remained responsive while an awaited Python
+script was running and an independent queue completed a file read/write round
+trip. Dismissing the menu added no task. Stop Current Routine cancelled the
+awaited script, its child exited, and neither the late output nor the next
+task ran. The isolated Hub shut down cleanly; the original Hub window and
+streaming profile were left alone. Pass 2D is accepted on
+`codex/automation-stability-pass-2d` and awaiting integration. Authenticated
+Twitch checks and final 0.4 release qualification remain open.
+
 **2026-12-23 — Development build identity in startup logs.** The remaining
 production change from the earlier live-session diagnostics branch
 (`00f7c7b`) is carried forward without replacing the newer Twitch credential

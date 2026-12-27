@@ -99,3 +99,31 @@ service. Ambiguous transport or response failures are not retried. The one
 existing bot-chat recovery retry requires an explicit HTTP 401 and the same
 current sender and destination. The existing worker helper for general and
 Engagement tasks now uses `QThread.isMainThread()`.
+
+## Pass 2D implementation in progress
+
+Launch Application and Close Application use the same continuations for
+direct process I/O. A launch's optional running-process check is a separate
+operation from the actual launch, so cancellation or shutdown can retire
+the continuation between them. Neither cancellation nor a local timeout
+reverses an external action already in flight. Blocking process commands
+have a timeout and are not retried. Existing process launch environment and
+parent handling stay with Core's external process helper. This slice does
+not move Qt process objects or protected profile stores to task workers.
+
+The direct file tasks prepare templates on the owner and do external file
+resolution and I/O in the bounded worker pool. Reads publish Variables only
+after owner-side resumption; external writes are not replayed on retirement.
+A resolved path inside the active profile takes the existing owner path
+behind the publication barrier. This preserves existing profile-local task
+behavior without granting workers profile store access. Local Open Target
+and Play Audio path checks also run off-thread; Qt desktop and multimedia
+calls remain on their owner.
+
+Run Python Script no longer uses QProcess or nested process waits. A worker
+owns the explicit subprocess from startup through bounded cleanup. Script
+inputs are captured on the owner and only owner-side completion applies the
+validated bridge output. Cancellation and timeout may stop the awaited child,
+not undo its side effects; explicitly detached background scripts keep
+their existing independent lifecycle. No second executor or data format was
+introduced.

@@ -153,11 +153,12 @@ def test_deferred_burst_yields_between_tasks_and_retains_fifo(
         handler = LogMessageTask(variables)
         monkeypatch.setitem(LogMessageTask.LEVELS, "info", Mock())
         config = {"message": "Burst fixture"}
-    run = handler.execute
+    entry = "execute_resumable" if audio else "execute"
+    run = getattr(handler, entry)
     def capture(task, trigger):
         captures.append(int(trigger.context["event.number"]))
         return run(task, trigger)
-    handler.execute = capture
+    setattr(handler, entry, capture)
     tasks.register(handler)
     routine = routines.add("Burst", trigger_id="burst")
     routines.add_task(routine.routine_id, task_type=handler.task_type, name="Fixture", config=config)

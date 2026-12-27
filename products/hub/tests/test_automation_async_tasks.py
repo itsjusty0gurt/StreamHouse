@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from threading import Event
 from unittest.mock import Mock
 
@@ -6,7 +8,9 @@ from PySide6.QtCore import QEventLoop, QThread, QTimer
 from PySide6.QtWidgets import QApplication
 
 from products.hub.automation.async_tasks import TaskDispatcher
+from products.hub.automation.core_tasks import CloseApplicationTask, LaunchApplicationTask, PythonScriptTask
 from products.hub.automation.custom_variables import CustomVariableStore
+from products.hub.automation.file_tasks import register_file_tasks
 from products.hub.automation.logic_tasks import register_logic_tasks
 from products.hub.automation.models import TaskDefinition, TaskExecutionResult, TriggerEvent
 from products.hub.automation.queues import AutomationQueueManager, AutomationQueueStore
@@ -17,6 +21,7 @@ from products.hub.automation.variable_tasks import RunRoutineTask
 from products.hub.twitch.auth import TwitchToken
 from products.hub.twitch.service import TwitchService
 from products.hub.twitch.tasks import GetStreamInformationTask, TwitchUserReadTask
+from shared.streamhouse_runtime.paths import bind_data_profile
 
 
 def until(predicate):
@@ -62,6 +67,266 @@ class Capture:
         self.results.append((task.name, trigger.context.get("automation.stream_status"),
                              QThread.isMainThread()))
         return TaskExecutionResult(task.task_id, task.task_type, True, "")
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_external_file_work_yields_and_only_publishes_on_the_owner(runtime, monkeypatch, tmp_path, retire):
+    _, dispatcher, queues, store, manager, registry, service = runtime
+    register_file_tasks(registry)
+    started, release = Event(), Event()
+    outcomes, observed, ticks = [], [], []
+    queue = queues.add("File I/O")
+    routine = store.add("Read", trigger_id="fixture", queue_id=queue.queue_id)
+    store.add_task(
+        routine.routine_id, task_type="core.file_read", name="Read",
+        config={"path": str(tmp_path / "outside.txt"), "variable": "value"},
+    )
+
+    class Inspect:
+        task_type = "test.inspect_file"
+
+        def execute(self, task, trigger):
+            observed.append((trigger.context["automation.value"], QThread.isMainThread()))
+            return TaskExecutionResult(task.task_id, task.task_type, True, "")
+
+    registry.register(Inspect())
+    store.add_task(routine.routine_id, task_type=Inspect.task_type, name="Inspect output")
+
+    def read(path):
+        assert not QThread.isMainThread()
+        assert path == tmp_path / "outside.txt"
+        started.set()
+        assert release.wait(3)
+        return "hello {automation.previous}"
+
+    monkeypatch.setattr("products.hub.automation.file_tasks._read_text", read)
+    try:
+        service.publish_trigger(
+            TriggerEvent("fixture", "test", "fixture", {"automation.previous": "viewer"}),
+            defer=True,
+        )
+        service.process_queues(on_completed=outcomes.append)
+        until(started.is_set)
+        QTimer.singleShot(0, lambda: ticks.append(True))
+        until(lambda: ticks == [True])
+        assert not observed and not outcomes
+        if retire:
+            manager.cancel_current(queue.queue_id)
+            until(lambda: len(outcomes) == 1)
+        release.set()
+        until(lambda: len(outcomes) == 1 and not dispatcher._active)
+        assert observed == ([] if retire else [("hello viewer", True)])
+        assert outcomes[0].routine_results[0].cancelled == retire
+    finally:
+        release.set()
+
+
+def test_file_access_inside_profile_stays_on_owner_after_publication(runtime, monkeypatch, tmp_path):
+    _, dispatcher, _, _, _, registry, _ = runtime
+    register_file_tasks(registry)
+    blocked, resolved, done = [False], Event(), []
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    target = profile / "profile-file.txt"
+    target.write_text("original", encoding="utf-8")
+    original_resolve = type(target).resolve
+
+    def resolve(path, *args, **kwargs):
+        result = original_resolve(path, *args, **kwargs)
+        if path == target:
+            assert not QThread.isMainThread()
+            resolved.set()
+        return result
+
+    monkeypatch.setattr(type(target), "resolve", resolve)
+    with bind_data_profile(profile):
+        dispatcher._defer_delivery = lambda: blocked[0]
+        task = TaskDefinition("file", "core.file_write", "File", {
+            "path": str(target), "text": "new", "mode": "overwrite", "add_newline": False,
+        })
+        event = TriggerEvent("fixture", "test", "fixture", {})
+
+        def publish(status, error):
+            assert QThread.isMainThread()
+            done.append((status, error))
+
+        try:
+            dispatcher.begin(registry.execute_resumable(task, event), publish)
+            # The worker may queue its result, but no owner callbacks have run.
+            blocked[0] = True
+            until(lambda: resolved.is_set() and not dispatcher._active)
+            assert target.read_text(encoding="utf-8") == "original"
+            assert not done
+        finally:
+            blocked[0] = False
+            dispatcher.resume_delivery()
+        assert len(done) == 1 and done[0][0].succeeded and done[0][1] is None
+        assert target.read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.parametrize("retire", [False, True])
+def test_python_start_and_cleanup_do_not_block_qt(runtime, monkeypatch, tmp_path, retire):
+    _, dispatcher, queues, store, manager, registry, service = runtime
+    registry.register(PythonScriptTask())
+    queue, independent = queues.add("Script"), queues.add("Independent")
+    capture = Capture()
+    registry.register(capture)
+    started, release = Event(), Event()
+    calls, outcomes = [], []
+    script = tmp_path / "fixture.py"
+    script.write_text("pass", encoding="utf-8")
+    routine = store.add("Script", trigger_id="script", queue_id=queue.queue_id)
+    store.add_task(routine.routine_id, task_type=PythonScriptTask.task_type, name="Python", config={
+        "script": str(script), "python_executable": sys.executable, "timeout_seconds": 5,
+    })
+    other = store.add("Other", trigger_id="other", queue_id=independent.queue_id)
+    store.add_task(other.routine_id, task_type=capture.task_type, name="Other")
+    real_popen = subprocess.Popen
+
+    class Child:
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            assert not QThread.isMainThread()
+            calls.append("kill")
+            self.returncode = 1
+
+        def wait(self, timeout):
+            assert not QThread.isMainThread()
+            assert timeout == 1
+            calls.append("reap")
+            return self.returncode
+
+    def spawn(*args, **kwargs):
+        assert not QThread.isMainThread()
+        started.set()
+        assert release.wait(3)
+        return Child() if retire else real_popen(*args, **kwargs)
+
+    monkeypatch.setattr("products.hub.automation.core_tasks.subprocess.Popen", spawn)
+
+    def fire(trigger_id):
+        service.publish_trigger(TriggerEvent(trigger_id, "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=outcomes.append)
+
+    try:
+        fire("script")
+        until(started.is_set)
+        fire("other")
+        assert capture.results == [("Other", None, True)]
+        assert len(outcomes) == 1
+        if retire:
+            manager.cancel_current(queue.queue_id)
+            until(lambda: len(outcomes) == 2)
+        release.set()
+        until(lambda: len(outcomes) == 2 and not dispatcher._active)
+        assert calls == (["kill", "reap"] if retire else [])
+        assert outcomes[-1].routine_results[0].cancelled == retire
+        assert outcomes[-1].succeeded != retire
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("phase", ["launch", "check", "close"])
+def test_external_process_operations_do_not_block_gui_or_another_queue(runtime, monkeypatch, phase):
+    _, _, queues, store, manager, registry, service = runtime
+    queue, other = queues.add("Application"), queues.add("Independent")
+    started, release = Event(), Event()
+    outcomes, ticks = [], []
+    capture = Capture()
+    registry.register(capture)
+
+    def wait_in_worker():
+        assert not QThread.isMainThread()
+        started.set()
+        assert release.wait(3)
+
+    def run(command, **options):
+        wait_in_worker()
+        assert options["timeout"] == 10
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def start(*args, **kwargs):
+        assert not QThread.isMainThread()
+        if phase == "launch":
+            wait_in_worker()
+
+    monkeypatch.setattr("products.hub.automation.core_tasks.subprocess.run", run)
+    launch = Mock(side_effect=start)
+    monkeypatch.setattr("products.hub.automation.core_tasks.start_external_process", launch)
+    handler = CloseApplicationTask() if phase == "close" else LaunchApplicationTask()
+    registry.register(handler)
+    routine = store.add("Application", trigger_id="process", queue_id=queue.queue_id)
+    store.add_task(
+        routine.routine_id, task_type=handler.task_type, name="Process",
+        config={"executable": "fixture.exe", "process_name": "fixture.exe",
+                "only_if_not_running": phase == "check"},
+    )
+    store.add_task(routine.routine_id, task_type=capture.task_type, name="After process")
+    independent = store.add("Independent", trigger_id="independent", queue_id=other.queue_id)
+    store.add_task(independent.routine_id, task_type=capture.task_type, name="Independent")
+
+    def fire(trigger_id):
+        service.publish_trigger(TriggerEvent(trigger_id, "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=outcomes.append)
+
+    try:
+        fire("process")
+        until(started.is_set)
+        QTimer.singleShot(0, lambda: ticks.append(True))
+        fire("independent")
+        until(lambda: bool(ticks))
+        assert capture.results == [("Independent", None, True)]
+        assert queue.queue_id in manager.current and len(outcomes) == 1
+        release.set()
+        until(lambda: len(outcomes) == 2)
+        assert outcomes[-1].succeeded
+        assert capture.results[-1] == ("After process", None, True)
+        assert launch.call_count == (0 if phase == "close" else 1)
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("retire", ["cancel", "shutdown"])
+def test_retired_application_check_cannot_start_a_process(runtime, monkeypatch, retire):
+    _, dispatcher, queues, store, manager, registry, service = runtime
+    queue = queues.add("Application")
+    registry.register(LaunchApplicationTask())
+    started, release = Event(), Event()
+    outcomes = []
+
+    def run(command, **options):
+        started.set()
+        assert release.wait(3)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("products.hub.automation.core_tasks.subprocess.run", run)
+    launch = Mock()
+    monkeypatch.setattr("products.hub.automation.core_tasks.start_external_process", launch)
+    routine = store.add("Application", trigger_id="process", queue_id=queue.queue_id)
+    store.add_task(
+        routine.routine_id, task_type=LaunchApplicationTask.task_type, name="Launch",
+        config={"executable": "fixture.exe", "only_if_not_running": True},
+    )
+    try:
+        service.publish_trigger(TriggerEvent("process", "test", "fixture", {}), defer=True)
+        service.process_queues(on_completed=outcomes.append)
+        until(started.is_set)
+        if retire == "cancel":
+            manager.cancel_current(queue.queue_id)
+        else:
+            dispatcher.shutdown()
+        until(lambda: len(outcomes) == 1)
+        release.set()
+        until(lambda: not dispatcher._active)
+        assert outcomes[0].routine_results[0].cancelled
+        assert len(outcomes) == 1
+        launch.assert_not_called()
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize("retire", [None, "cancel", "shutdown"])

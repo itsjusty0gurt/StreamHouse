@@ -167,6 +167,19 @@ class PythonScriptTaskTests(unittest.TestCase):
         self.assertEqual(self.trigger.context["automation.volume"], "0.75")
         self.assertTrue(result.detail.endswith("B"))
 
+    def test_forwarded_output_still_preserves_the_private_script_bridge(self) -> None:
+        script = self.root / "forwarded.py"
+        script.write_text("hub.set_output('song', 'A')\n", encoding="utf-8")
+
+        result = PythonScriptTask().execute(
+            self._task(script, capture_output=False),
+            self.trigger,
+        )
+
+        self.assertTrue(result.succeeded)
+        self.assertEqual(result.detail, "Python script completed successfully.")
+        self.assertEqual(self.trigger.context["automation.song"], "A")
+
     def test_hub_get_variable_uses_current_canonical_context(self) -> None:
         registry = VariableRegistry()
         registry.register(context_provider())

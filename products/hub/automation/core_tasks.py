@@ -9,13 +9,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryFile
 from threading import RLock
+from time import monotonic
 from typing import Callable, Mapping
 
 from PySide6.QtCore import (
     QEventLoop,
-    QProcess,
-    QProcessEnvironment,
     QTimer,
     QUrl,
 )
@@ -23,6 +23,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import QApplication, QStyle, QSystemTrayIcon
 
+from products.hub.automation.async_tasks import TaskOperation, TaskOperationCancelled, run_task_execution
 from products.hub.automation.cancellation import current_cancellation
 from products.hub.automation.models import TaskDefinition, TaskExecutionResult, TriggerEvent
 from products.hub.automation.script_context import (
@@ -86,22 +87,34 @@ class CommentTask:
         return _result(task, True, detail or "Comment.")
 
 
+def _run_process_command(command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=False,
+        timeout=10,
+    )
+
+
 class LaunchApplicationTask:
     task_type = "core.launch_application"
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         executable = str(task.config.get("executable", "")).strip()
         if not executable:
             return _result(task, False, "Choose an application to launch.")
+        image = Path(executable).name
         if bool(task.config.get("only_if_not_running", False)):
-            image = Path(executable).name
-            check = subprocess.run(
-                ["tasklist", "/FI", f"IMAGENAME eq {image}", "/FO", "CSV", "/NH"],
-                capture_output=True,
-                text=True,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                check=False,
-            )
+            query = ["tasklist", "/FI", f"IMAGENAME eq {image}", "/FO", "CSV", "/NH"]
+            try:
+                check = await TaskOperation(lambda: _run_process_command(query))
+            except subprocess.TimeoutExpired:
+                return _result(task, False, f"Timed out checking whether {image} is running; no launch was attempted.")
             if image.casefold() in check.stdout.casefold():
                 return _result(task, True, f"{image} is already running.")
         arguments = shlex.split(str(task.config.get("arguments", "")), posix=False)
@@ -115,31 +128,33 @@ class LaunchApplicationTask:
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startupinfo.wShowWindow = 7
-        start_external_process(
-            [executable, *arguments],
-            cwd=working_directory or None,
-            startupinfo=startupinfo,
+        await TaskOperation(
+            lambda: start_external_process(
+                [executable, *arguments],
+                cwd=working_directory or None,
+                startupinfo=startupinfo,
+            )
         )
-        return _result(task, True, f"Launched {Path(executable).name}.")
+        return _result(task, True, f"Launched {image}.")
 
 
 class CloseApplicationTask:
     task_type = "core.close_application"
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         process_name = str(task.config.get("process_name", "")).strip()
         if not process_name or Path(process_name).name != process_name:
             return _result(task, False, "Enter a process name such as obs64.exe.")
         command = ["taskkill", "/IM", process_name]
         if bool(task.config.get("force", False)):
             command.append("/F")
-        completed = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            check=False,
-        )
+        try:
+            completed = await TaskOperation(lambda: _run_process_command(command))
+        except subprocess.TimeoutExpired:
+            return _result(task, False, f"Timed out closing {process_name}; check whether it is still running.")
         detail = (completed.stdout or completed.stderr).strip()
         return _result(task, completed.returncode == 0, detail or f"Closed {process_name}.")
 
@@ -305,10 +320,17 @@ class OpenTargetTask:
     task_type = "core.open_target"
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         target = str(task.config.get("target", "")).strip()
         if not target:
             return _result(task, False, "Enter a file, folder, or URL.")
-        url = QUrl(target) if target.casefold().startswith(("http://", "https://")) else QUrl.fromLocalFile(str(Path(target).expanduser().resolve()))
+        if target.casefold().startswith(("http://", "https://")):
+            url = QUrl(target)
+        else:
+            path = await TaskOperation(lambda: str(Path(target).expanduser().resolve()))
+            url = QUrl.fromLocalFile(path)
         opened = QDesktopServices.openUrl(url)
         return _result(task, opened, f"Opened {target}." if opened else f"Could not open {target}.")
 
@@ -408,8 +430,12 @@ class PlayAudioTask:
         self._active_players_lock = RLock()
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
-            audio_file = self._audio_path(task.config)
+            value = str(task.config.get("file", "")).strip()
+            audio_file = await TaskOperation(lambda: self._audio_path(value))
             volume_percent = max(0, min(int(task.config.get("volume", 80)), 100))
             wait_for_completion = bool(task.config.get("wait_for_completion", False))
             player = self._player_factory()
@@ -435,11 +461,7 @@ class PlayAudioTask:
             return _result(task, False, str(error))
 
     @classmethod
-    def _audio_path(
-        cls,
-        config: Mapping[str, object],
-    ) -> Path:
-        value = str(config.get("file", "")).strip()
+    def _audio_path(cls, value: str) -> Path:
         if not value:
             raise ValueError("Choose an audio file to play.")
         audio_file = Path(value).expanduser().resolve()
@@ -651,19 +673,24 @@ class PythonScriptTask:
         self._log_writer = log_writer or self._log_script_message
 
     def execute(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
+        return run_task_execution(self.execute_resumable(task, trigger))
+
+    async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
-            script = self._script_path(task.config, trigger.context)
-            interpreter = self._interpreter_command(task.config)
+            script_input = self._render(str(task.config.get("script", "")), trigger.context).strip()
+            directory_input = self._render(str(task.config.get("working_directory", "")), trigger.context).strip()
+            executable_input = str(task.config.get("python_executable", "")).strip()
             arguments = self._arguments(task.config, trigger.context)
-            working_directory = self._working_directory(
-                task.config, trigger.context, script
+            script, interpreter, working_directory = await TaskOperation(
+                lambda: self._prepare_paths(script_input, executable_input, directory_input)
             )
             environment = self._environment(trigger)
             if not bool(task.config.get("wait_for_completion", True)):
                 command = [*interpreter, str(script), *arguments]
-                return self._start_background(
-                    task, command, working_directory, environment
+                pid = await TaskOperation(
+                    lambda: self._start_background(command, working_directory, environment)
                 )
+                return _result(task, True, f"Started Python script in the background (process {pid}).")
             token, bridge_environment = script_bridge_environment(
                 self._script_variables(trigger.context)
             )
@@ -673,14 +700,16 @@ class PythonScriptTask:
                 str(script),
                 arguments,
             )
-            return self._run_and_wait(
-                task,
-                command,
-                working_directory,
-                environment,
-                token,
-                trigger,
+            capture_output = bool(task.config.get("capture_output", True))
+            timeout_seconds = max(0.1, min(float(task.config.get("timeout_seconds", 30.0)), 86_400.0))
+            cancellation = current_cancellation()
+            outcome = await TaskOperation(
+                lambda: self._run_process(
+                    command, working_directory, environment,
+                    capture_output, timeout_seconds, cancellation,
+                )
             )
+            return self._finish_script(task, trigger, token, capture_output, timeout_seconds, outcome)
         except (OSError, TypeError, ValueError) as error:
             return _result(task, False, str(error))
 
@@ -707,24 +736,22 @@ class PythonScriptTask:
         return values
 
     @classmethod
-    def _script_path(
-        cls,
-        config: Mapping[str, object],
-        context: Mapping[str, str],
-    ) -> Path:
-        value = cls._render(str(config.get("script", "")), context).strip()
-        if not value:
+    def _prepare_paths(cls, script_input: str, executable_input: str, directory_input: str):
+        if not script_input:
             raise ValueError("Choose a Python script to run.")
-        script = Path(value).expanduser().resolve()
+        script = Path(script_input).expanduser().resolve()
         if not script.is_file():
             raise ValueError(f"Python script was not found: {script}")
         if script.suffix.casefold() not in {".py", ".pyw"}:
             raise ValueError("Python automation scripts must use .py or .pyw.")
-        return script
+        interpreter = cls._interpreter_command(executable_input)
+        directory = Path(directory_input).expanduser().resolve() if directory_input else script.parent
+        if not directory.is_dir():
+            raise ValueError(f"Working folder was not found: {directory}")
+        return script, interpreter, directory
 
     @staticmethod
-    def _interpreter_command(config: Mapping[str, object]) -> list[str]:
-        configured = str(config.get("python_executable", "")).strip()
+    def _interpreter_command(configured: str) -> list[str]:
         if configured:
             executable = Path(configured).expanduser().resolve()
             if not executable.is_file():
@@ -756,21 +783,6 @@ class PythonScriptTask:
             values = [cls._strip_matching_quotes(value) for value in values]
         return values
 
-    @classmethod
-    def _working_directory(
-        cls,
-        config: Mapping[str, object],
-        context: Mapping[str, str],
-        script: Path,
-    ) -> Path:
-        value = cls._render(
-            str(config.get("working_directory", "")), context
-        ).strip()
-        directory = Path(value).expanduser().resolve() if value else script.parent
-        if not directory.is_dir():
-            raise ValueError(f"Working folder was not found: {directory}")
-        return directory
-
     @staticmethod
     def _environment(trigger: TriggerEvent) -> dict[str, str]:
         environment = dict(os.environ)
@@ -795,72 +807,61 @@ class PythonScriptTask:
                 environment[f"STREAMHOUSE_{safe_key}"] = value
         return environment
 
-    def _run_and_wait(
-        self,
-        task: TaskDefinition,
+    @staticmethod
+    def _run_process(
         command: list[str],
         working_directory: Path,
         environment: Mapping[str, str],
-        bridge_token: str,
-        trigger: TriggerEvent,
+        capture_output: bool,
+        timeout_seconds: float,
+        cancellation,
+    ) -> tuple[int | None, bool, str, str]:
+        # Files avoid pipe-buffer deadlocks and waiting for EOF on a handle
+        # inherited by a grandchild. The worker only owns this specific child.
+        with TemporaryFile() as stdout_file, TemporaryFile() as stderr_file:
+            if cancellation is not None and cancellation.cancelled:
+                raise TaskOperationCancelled(cancellation.reason)
+            process = subprocess.Popen(
+                command,
+                cwd=str(working_directory),
+                env=dict(environment),
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_file if capture_output else None,
+                stderr=stderr_file,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            deadline = monotonic() + timeout_seconds
+            timed_out = False
+            try:
+                while process.poll() is None:
+                    if cancellation is not None and cancellation.cancelled:
+                        raise TaskOperationCancelled(cancellation.reason)
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    try:
+                        process.wait(timeout=min(remaining, 0.1))
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired as error:
+                        raise OSError("Python process cleanup could not be confirmed.") from error
+
+            stdout_file.seek(0)
+            stderr_file.seek(0)
+            stdout = stdout_file.read().decode("utf-8", errors="replace").strip()
+            stderr = stderr_file.read().decode("utf-8", errors="replace").strip()
+            return process.returncode, timed_out, stdout, stderr
+
+    def _finish_script(
+        self, task, trigger, bridge_token, capture_output, timeout_seconds, outcome,
     ) -> TaskExecutionResult:
-        process = QProcess()
-        process.setProgram(command[0])
-        process.setArguments(command[1:])
-        process.setWorkingDirectory(str(working_directory))
-        process_environment = QProcessEnvironment()
-        for key, value in environment.items():
-            process_environment.insert(key, value)
-        process.setProcessEnvironment(process_environment)
-        capture_output = bool(task.config.get("capture_output", True))
-        if capture_output:
-            process.setProcessChannelMode(
-                QProcess.ProcessChannelMode.SeparateChannels
-            )
-        else:
-            process.setProcessChannelMode(
-                QProcess.ProcessChannelMode.ForwardedOutputChannel
-            )
-
-        process.start()
-        if not process.waitForStarted(5_000):
-            return _result(
-                task,
-                False,
-                process.errorString() or "Python process could not be started.",
-            )
-
-        timeout_seconds = max(
-            0.1,
-            min(float(task.config.get("timeout_seconds", 30.0)), 86_400.0),
-        )
-        loop = QEventLoop()
-        timer = QTimer()
-        timer.setSingleShot(True)
-        timed_out = False
-
-        def stop_for_timeout() -> None:
-            nonlocal timed_out
-            timed_out = True
-            process.kill()
-
-        process.finished.connect(loop.quit)
-        process.errorOccurred.connect(lambda _error: loop.quit())
-        timer.timeout.connect(stop_for_timeout)
-        timer.start(round(timeout_seconds * 1000))
-        if process.state() is not QProcess.ProcessState.NotRunning:
-            loop.exec()
-        timer.stop()
-        if process.state() is not QProcess.ProcessState.NotRunning:
-            process.kill()
-            process.waitForFinished(1_000)
-
-        stdout = bytes(process.readAllStandardOutput()).decode(
-            "utf-8", errors="replace"
-        ).strip()
-        stderr = bytes(process.readAllStandardError()).decode(
-            "utf-8", errors="replace"
-        ).strip()
+        exit_code, timed_out, stdout, stderr = outcome
         try:
             bridge, ordinary_stderr = parse_script_bridge(
                 stderr,
@@ -882,7 +883,6 @@ class PythonScriptTask:
                 self._with_output(detail, output if capture_output else ""),
             )
 
-        exit_code = process.exitCode()
         bridge_error = self._apply_bridge(
             bridge,
             trigger,
@@ -946,11 +946,10 @@ class PythonScriptTask:
 
     @staticmethod
     def _start_background(
-        task: TaskDefinition,
         command: list[str],
         working_directory: Path,
         environment: Mapping[str, str],
-    ) -> TaskExecutionResult:
+    ) -> int:
         process = subprocess.Popen(
             command,
             cwd=str(working_directory),
@@ -961,11 +960,7 @@ class PythonScriptTask:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             start_new_session=os.name != "nt",
         )
-        return _result(
-            task,
-            True,
-            f"Started Python script in the background (process {process.pid}).",
-        )
+        return process.pid
 
     @classmethod
     def _with_output(cls, detail: str, output: str) -> str:

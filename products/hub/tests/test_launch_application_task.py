@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 import unittest
 from unittest.mock import call, patch
 
-from products.hub.automation.core_tasks import LaunchApplicationTask
+from products.hub.automation.core_tasks import CloseApplicationTask, LaunchApplicationTask
 from products.hub.automation.models import TaskDefinition, TriggerEvent
 from products.hub.core import external_process
 from products.hub.core.external_process import (
@@ -187,6 +188,39 @@ class LaunchApplicationTaskTests(unittest.TestCase):
             cwd=str(Path(executable).parent),
             startupinfo=None,
         )
+
+    @patch("products.hub.automation.core_tasks.start_external_process")
+    @patch("products.hub.automation.core_tasks.subprocess.run")
+    def test_running_check_timeout_does_not_launch(self, run, start) -> None:
+        run.side_effect = subprocess.TimeoutExpired("tasklist", 10)
+        handler = LaunchApplicationTask()
+        task = TaskDefinition("launch", handler.task_type, "Launch", {
+            "executable": "fixture.exe",
+            "only_if_not_running": True,
+        })
+
+        result = handler.execute(task, self._trigger())
+
+        self.assertFalse(result.succeeded)
+        self.assertIn("no launch was attempted", result.detail)
+        run.assert_called_once()
+        start.assert_not_called()
+
+    @patch("products.hub.automation.core_tasks.subprocess.run")
+    def test_close_timeout_reports_unverified_outcome_without_retry(self, run) -> None:
+        run.side_effect = subprocess.TimeoutExpired("taskkill", 10)
+        handler = CloseApplicationTask()
+        task = TaskDefinition("close", handler.task_type, "Close", {
+            "process_name": "fixture.exe",
+            "force": True,
+        })
+
+        result = handler.execute(task, self._trigger())
+
+        self.assertFalse(result.succeeded)
+        self.assertIn("check whether it is still running", result.detail)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["taskkill", "/IM", "fixture.exe", "/F"])
 
 
 if __name__ == "__main__":
