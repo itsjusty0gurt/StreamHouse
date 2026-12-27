@@ -51,6 +51,23 @@
 
 ## Active development focus
 
+**2026-12-27 — Automation Stability Pass 2D integrated into `develop`.**
+`develop` fast-forwarded from `f376aef3` to the accepted `2549b77`
+implementation before this documentation-only follow-up. The fresh,
+uninterrupted gate passed **2,235 tests and 593 subtests** in 24:24,
+with no failures, errors, skips, or native crashes. Pytest and its diagnostic
+launcher both exited 0. Python compilation and `git diff --check` passed.
+
+The isolated **Version 0.4.0-alpha — Automation Stability Pass 2D** build
+from `2549b77` passed two signed-out, offscreen launches with clean shutdown.
+Startup diagnostics reported the full source commit, and both Windows version
+fields remained `0.3.0-alpha`. Another 44 tests passed using modules loaded
+from the packaged executable. Logs and the package receipt are under
+`.test-tmp/pass2d-full-20261227-000130/`. The earlier signed-out desktop
+acceptance covered the same production code. Authenticated Twitch checks and
+final 0.4 release qualification remain open; the historical native crash cause
+remains unconfirmed.
+
 **2026-12-23 — Automation Stability Pass 2D started from `f376aef3`.**
 An isolated baseline probe confirmed that Launch Application's process check
 and launch, and Close Application's process command, all ran on the Qt GUI
@@ -93,9 +110,9 @@ script was running and an independent queue completed a file read/write round
 trip. Dismissing the menu added no task. Stop Current Routine cancelled the
 awaited script, its child exited, and neither the late output nor the next
 task ran. The isolated Hub shut down cleanly; the original Hub window and
-streaming profile were left alone. Pass 2D is accepted on
-`codex/automation-stability-pass-2d` and awaiting integration. Authenticated
-Twitch checks and final 0.4 release qualification remain open.
+streaming profile were left alone. That acceptance qualified the feature
+branch before integration. Authenticated Twitch checks and final 0.4
+release qualification remain open.
 
 **2026-12-23 — Development build identity in startup logs.** The remaining
 production change from the earlier live-session diagnostics branch

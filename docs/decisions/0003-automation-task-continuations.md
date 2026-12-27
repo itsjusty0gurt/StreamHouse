@@ -100,7 +100,7 @@ existing bot-chat recovery retry requires an explicit HTTP 401 and the same
 current sender and destination. The existing worker helper for general and
 Engagement tasks now uses `QThread.isMainThread()`.
 
-## Pass 2D implementation in progress
+## Pass 2D implementation note
 
 Launch Application and Close Application use the same continuations for
 direct process I/O. A launch's optional running-process check is a separate
