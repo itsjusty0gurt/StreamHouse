@@ -51,6 +51,18 @@
 
 ## Active development focus
 
+**2026-12-29 — Legacy profile startup, Backup/Counter, and audio fixes integrated.**
+`develop` fast-forwarded from `8a6e4a3` to the tested `972d873`
+implementation before this documentation-only follow-up. The uninterrupted
+headless repository gate passed **2,256 tests and 596 subtests** in 16:52,
+with exit code 0 and no failures, errors, skips, or native exits. The
+protected-profile MainWindow test that stopped the earlier run, all four
+published Alpha migration fixtures, and the Backup/Counter regression
+passed. Python compilation and `git diff --check` passed. Evidence:
+`.test-tmp/legacy-recovery-full-20261229-090332/`. This qualifies the
+integration gate, not final 0.4 release acceptance; the historical native
+crash cause remains unconfirmed.
+
 **2026-12-29 — Startup hang traced to a Backup/Counter deadlock.**
 Two live thread samples showed the GUI refreshing Variable definitions
 with the Counter index lock held while waiting for guarded publication.
@@ -86,8 +98,8 @@ The maintainer confirmed additional restarts, representative Automation
 checks, and successful playback using a Variable path. The maintainer
 also reported manually replacing the unresolved trigger link surfaced by
 the backup warning; the upgrade does not automatically repair links.
-This is a tested branch checkpoint, not integration or release
-qualification; the uninterrupted regression gate remains open.
+That packaged validation was a branch checkpoint, not release
+qualification. The later integration gate is recorded above.
 
 **2026-12-28 — Populated migrated profile startup ordering corrected.**
 OBS registered its trigger catalog before Core had loaded the routine
