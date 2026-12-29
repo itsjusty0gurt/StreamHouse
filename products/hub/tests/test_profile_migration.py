@@ -8,7 +8,9 @@ from uuid import uuid4
 import pytest
 
 from products.hub.core.profile_compatibility import ProfileStartupBlocked, admit_profile, resolve_profile
-from products.hub.core.preferences import GuardedHubPreferences, stage_legacy_preferences
+from products.hub.core.preferences import (
+    GuardedHubPreferences, LegacyPreferenceConflict, stage_legacy_preferences,
+)
 from products.hub.core.profile_migration import (
     ProfileMigration,
     stage_released_credentials,
@@ -28,10 +30,98 @@ def test_second_preference_source_does_not_overwrite_an_existing_file(tmp_path):
     legacy.setValue("window/automation_selected_routine", "another source")
     legacy.sync()
     native_bytes = native.read_bytes()
-    with pytest.raises(ValueError, match="two Hub preference sources"):
+    with pytest.raises(LegacyPreferenceConflict, match=r"disagree on 1 setting.*--legacy-preference-source=profile"):
         stage_legacy_preferences(lambda: QSettings(str(native), QSettings.Format.IniFormat), current)
     assert current.read_bytes() == earlier
     assert native.read_bytes() == native_bytes
+
+
+@pytest.mark.parametrize("choice", ["profile", "windows"])
+def test_explicit_preference_choice_only_changes_conflicts_in_staged_profile(profiles, tmp_path, choice):
+    from PySide6.QtCore import QSettings
+
+    source, destination, migration = profiles
+    (source / "asset").unlink()
+    profile_ini = source / "hub-ui.ini"
+    windows_ini = tmp_path / "disposable-native.ini"
+    profile = QSettings(str(profile_ini), QSettings.Format.IniFormat)
+    native = QSettings(str(windows_ini), QSettings.Format.IniFormat)
+    profile.setValue("window/automation_selected_routine", "profile-choice")
+    profile.setValue("window/automation_tab", "2")
+    profile.setValue("window/activity_filter", "profile-only")
+    native.setValue("window/automation_selected_routine", "windows-choice")
+    native.setValue("window/automation_tab", 2)
+    native.setValue("raid/open_raided_channel_in_browser", False)
+    profile.sync()
+    native.sync()
+    original_bytes = profile_ini.read_bytes(), windows_ini.read_bytes()
+    preferences = lambda: QSettings(str(windows_ini), QSettings.Format.IniFormat)
+
+    def stage(old, new, winner=None):
+        stage_released_profile(
+            old, new, read_native_preferences=preferences,
+            preference_conflict_source=winner,
+        )
+
+    with pytest.raises(ProfileStartupBlocked, match=r"disagree on 1 setting"):
+        migration.run(source, stage)
+    assert not destination.exists() and not migration.receipt.exists()
+    assert (profile_ini.read_bytes(), windows_ini.read_bytes()) == original_bytes
+
+    migration.run(source, lambda old, new: stage(old, new, choice))
+    merged = GuardedHubPreferences(destination / "hub-ui.ini")
+    assert merged.value("window/automation_selected_routine") == f"{choice}-choice"
+    assert merged.value("window/automation_tab", type=int) == 2
+    assert merged.value("window/activity_filter") == "profile-only"
+    assert merged.value("raid/open_raided_channel_in_browser", type=bool) is False
+    assert (profile_ini.read_bytes(), windows_ini.read_bytes()) == original_bytes
+    migration.run(source, lambda *_: pytest.fail("A completed migration cannot change its choice"))
+
+
+def test_preferences_merge_without_choice_when_overlap_is_equivalent(tmp_path):
+    from PySide6.QtCore import QSettings
+
+    staged = tmp_path / "staged.ini"
+    profile = QSettings(str(staged), QSettings.Format.IniFormat)
+    profile.setValue("window/automation_tab", "2")
+    profile.setValue("window/activity_filter", "local")
+    profile.sync()
+    native = QSettings(str(tmp_path / "native.ini"), QSettings.Format.IniFormat)
+    native.setValue("window/automation_tab", 2)
+    native.setValue("raid/open_raided_channel_in_browser", False)
+    native.sync()
+
+    stage_legacy_preferences(lambda: native, staged)
+
+    merged = GuardedHubPreferences(staged)
+    assert merged.value("window/automation_tab", type=int) == 2
+    assert merged.value("window/activity_filter") == "local"
+    assert merged.value("raid/open_raided_channel_in_browser", type=bool) is False
+
+
+def test_choosing_profile_does_not_bypass_invalid_windows_preferences(tmp_path):
+    from PySide6.QtCore import QSettings
+
+    staged = tmp_path / "staged.ini"
+    staged.write_bytes(b"[window]\nautomation_tab=2\n")
+    original = staged.read_bytes()
+    native = QSettings(str(tmp_path / "native.ini"), QSettings.Format.IniFormat)
+    native.setValue("window/automation_tab", "invalid")
+    native.sync()
+    with pytest.raises(ValueError, match="Invalid saved integer preference"):
+        stage_legacy_preferences(lambda: native, staged, conflict_source="profile")
+    assert staged.read_bytes() == original
+
+
+def test_startup_flag_is_explicit_and_preserves_qt_arguments():
+    from products.hub.hub_main import _parse_startup_args
+
+    assert _parse_startup_args(["-platform", "offscreen"]) == (None, ["-platform", "offscreen"])
+    assert _parse_startup_args(["--legacy-preference-source=windows", "-platform", "offscreen"]) == (
+        "windows", ["-platform", "offscreen"],
+    )
+    with pytest.raises(SystemExit):
+        _parse_startup_args(["--legacy-preference-source=latest"])
 
 
 def test_changed_preferences_do_not_publish_the_candidate(profiles, tmp_path):
@@ -153,6 +243,12 @@ def test_unreadable_protected_credential_does_not_authorize_activation(profiles)
 @pytest.mark.parametrize("relative,message", [
     ("twitch/commands.json.bak", "missing but a legacy recovery copy exists"),
     ("twitch/corrupt/event_triggers.json", "contains unrecognized data"),
+    ("twitch/corrupt/unknown-20261206-172407-a1b2c3d4.json", "contains unrecognized data"),
+    ("twitch/corrupt/event_triggers-20261206-172407-a1b2c3d4.bak", "contains unrecognized data"),
+    ("diagnostics/unknown.json", "contains unrecognized data"),
+    ("memory/unknown-safety.json", "contains unrecognized data"),
+    ("twitch/corrupt/event_triggers-20261206-172407-a1b2c3d4.json", "missing but legacy recovery evidence exists"),
+    ("memory/twitch_chatters-v8-safety.json", "missing but legacy recovery evidence exists"),
 ])
 def test_incomplete_released_profile_cannot_activate(profiles, relative, message):
     from PySide6.QtCore import QSettings
@@ -169,6 +265,86 @@ def test_incomplete_released_profile_cannot_activate(profiles, relative, message
     assert not destination.exists()
     assert not migration.receipt.exists()
     assert evidence.read_bytes() == b"{}"
+
+
+def test_released_profile_preserves_inactive_recovery_without_importing_it(profiles, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from products.hub.automation.routines import RoutineStore
+    from products.hub.twitch.automation_triggers import TwitchEventTriggerStore
+    from products.hub.twitch.chatter_history import ChatterHistoryStore
+
+    source, destination, migration = profiles
+    (source / "asset").unlink()
+    routines_path = "automation/routines.json"
+    triggers_path = "twitch/event_triggers.json"
+    history_path = "memory/twitch_chatters.json"
+    routines = RoutineStore(source / routines_path)
+    routines.load()
+    routine = routines.add("Keep live link")
+    triggers = TwitchEventTriggerStore(source / triggers_path, routines)
+    triggers.load()
+    active = triggers.add(routine.routine_id, "channel.follow")
+    retired = triggers.add(routine.routine_id, "channel.subscribe")
+    quarantined = (source / triggers_path).read_bytes()
+    triggers.delete(retired.trigger_id)
+    routines.link_trigger(routine.routine_id, retired.trigger_id)
+
+    history = ChatterHistoryStore(source / history_path)
+    history.load()
+    history.observe_message("12345", "fixture")
+    history.save()
+
+    evidence = {
+        "twitch/corrupt/event_triggers-20261206-172407-a1b2c3d4.json": quarantined,
+        "twitch/corrupt/event_triggers.json-20261206-172407-a1b2c3d4.bak": b"opaque old backup",
+        "memory/twitch_chatters-v8-safety.json": b"legacy safety bytes",
+        "memory/migrations/twitch_chatters-v8-safety.json": b"archived safety bytes",
+        "diagnostics/active-session.json": b"old process marker",
+        "diagnostics/active-session.json.bak": b"old process marker backup",
+    }
+    for relative, content in evidence.items():
+        file = source / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+    before = {p.relative_to(source).as_posix(): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    preferences = lambda: QSettings(str(tmp_path / "empty.ini"), QSettings.Format.IniFormat)
+    migration.run(source, lambda old, stage: stage_released_profile(
+        old, stage, read_native_preferences=preferences,
+    ))
+
+    assert migration._read_receipt()["state"] == "complete"
+    migration.run(source, lambda *_: pytest.fail("Restart must not reimport historical evidence"))
+    assert {p.relative_to(source).as_posix(): p.read_bytes() for p in source.rglob("*") if p.is_file()} == before
+    assert all(not (destination / relative).exists() for relative in evidence)
+    new_routines = RoutineStore(destination / routines_path)
+    new_routines.load()
+    assert new_routines.get(routine.routine_id).trigger_ids == (active.trigger_id, retired.trigger_id)
+    assert (destination / routines_path).read_bytes() == before[routines_path]
+    new_triggers = TwitchEventTriggerStore(destination / triggers_path, new_routines)
+    assert [trigger.trigger_id for trigger in new_triggers.load()] == [active.trigger_id]
+    assert (destination / history_path).read_bytes() == before[history_path]
+
+
+def test_released_profile_does_not_recover_an_invalid_primary_from_quarantine(profiles, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    source, destination, migration = profiles
+    (source / "asset").unlink()
+    primary = source / "twitch/event_triggers.json"
+    suspended = source / "twitch/corrupt/event_triggers-20261206-172407-a1b2c3d4.json"
+    suspended.parent.mkdir(parents=True)
+    primary.write_bytes(b'{"version": 999, "triggers": []}')
+    suspended.write_bytes(b'{"version": 4, "triggers": []}')
+    preferences = lambda: QSettings(str(tmp_path / "empty.ini"), QSettings.Format.IniFormat)
+    with pytest.raises(ProfileStartupBlocked, match="unsupported storage version"):
+        migration.run(source, lambda old, stage: stage_released_profile(
+            old, stage, read_native_preferences=preferences,
+        ))
+    assert not destination.exists()
+    assert not migration.receipt.exists()
+    assert b"999" in primary.read_bytes()
+    assert suspended.read_bytes() == b'{"version": 4, "triggers": []}'
 
 
 def test_recovery_refuses_changed_or_missing_stage_and_conflicting_destination(profiles, monkeypatch):

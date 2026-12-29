@@ -29,6 +29,7 @@ def main(
     diagnostics_factory: Callable[[Path], DiagnosticsService] = DiagnosticsService,
     runner: Callable[[DiagnosticsService], None] | None = None,
     notice: Callable[[str], None] = _show_startup_notice,
+    legacy_preference_source: str | None = None,
 ) -> int:
     try:
         resolved_root, legacy, is_default = resolve_profile(data_root)
@@ -53,7 +54,9 @@ def main(
     try:
         try:
             if is_default:
-                ProfileMigration(ownership).consider_default_import(legacy)
+                ProfileMigration(ownership).consider_default_import(
+                    legacy, preference_conflict_source=legacy_preference_source
+                )
             inventory = admit_profile(resolved_root, legacy, is_default, recovery_lock=ownership)
         except ProfileStartupBlocked as error:
             notice(f"Writable startup was blocked.\n\n{error}")
@@ -88,5 +91,18 @@ def main(
         ownership.release()
 
 
+def _parse_startup_args(args: list[str]) -> tuple[str | None, list[str]]:
+    from argparse import ArgumentParser
+
+    from products.hub.core.preferences import LEGACY_PREFERENCE_SOURCES
+
+    parser = ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--legacy-preference-source", choices=LEGACY_PREFERENCE_SOURCES)
+    parsed, qt_args = parser.parse_known_args(args)
+    return parsed.legacy_preference_source, qt_args
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    preference_source, qt_args = _parse_startup_args(sys.argv[1:])
+    sys.argv[1:] = qt_args
+    sys.exit(main(legacy_preference_source=preference_source))

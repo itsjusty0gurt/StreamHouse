@@ -35,6 +35,7 @@ from products.hub.automation.script_context import (
 from products.hub.automation.variable_outputs import automation_output_name
 from products.hub.automation.variable_registry import (
     VariableRegistry,
+    placeholder_names,
     render_placeholders,
     validate_variable_name,
 )
@@ -434,7 +435,12 @@ class PlayAudioTask:
 
     async def execute_resumable(self, task: TaskDefinition, trigger: TriggerEvent) -> TaskExecutionResult:
         try:
-            value = str(task.config.get("file", "")).strip()
+            value = render_placeholders(
+                str(task.config.get("file", "")), trigger.context, strip_values=True,
+            ).strip()
+            unresolved = placeholder_names(value)
+            if unresolved:
+                return _result(task, False, f"Audio path contains an unresolved Variable: {{{unresolved[0]}}}.")
             audio_file = await TaskOperation(lambda: self._audio_path(value))
             volume_percent = max(0, min(int(task.config.get("volume", 80)), 100))
             wait_for_completion = bool(task.config.get("wait_for_completion", False))

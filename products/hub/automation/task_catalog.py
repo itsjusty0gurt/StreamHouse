@@ -162,7 +162,8 @@ _SHORT_DESCRIPTIONS = {
         "execution-scoped Hub context."
     ),
     "core.play_audio": (
-        "Plays a local audio file through the selected output device."
+        "Plays a local audio file through the selected output device. The audio "
+        "path can use Variables set by earlier tasks in the same routine."
     ),
     "core.create_global_variable": (
         "Creates or replaces a persisted custom.* Variable for use across Hub "
@@ -319,6 +320,7 @@ VARIABLE_INPUT_FIELDS: dict[str, tuple[str, ...]] = {
     "core.log_message": ("message",),
     "music.set_volume": ("volume",),
     "core.wait": ("duration",),
+    "core.play_audio": ("file",),
     "twitch.send_chat_message": ("message",),
     "twitch.send_pinned_message": ("message",),
     "twitch.update_stream_title": ("title",),
@@ -593,6 +595,7 @@ _INPUT_HELP: dict[str, dict[str, str]] = {
         "timeout_seconds": "The longest time to wait before the task fails.",
     },
     "core.play_audio": {
+        "file": r"Browse for a file or enter a path with Variables, for example C:\Sounds\{automation.random_number}.mp3. Do not add quotes.",
         "wait_for_completion": "When enabled, later tasks wait until playback finishes.",
         "timeout_seconds": "Stops waiting if playback does not finish in time.",
     },

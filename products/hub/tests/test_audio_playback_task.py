@@ -11,15 +11,19 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from products.hub.automation.core_tasks import PlayAudioTask
+from products.hub.automation.custom_variables import CustomVariableStore
+from products.hub.automation.logic_tasks import GetRandomNumberTask
 from products.hub.automation.models import (
     DEFAULT_AUTOMATION_QUEUE_ID,
     TaskDefinition,
     TaskExecutionResult,
+    TriggerEvent,
 )
 from products.hub.automation.queues import AutomationQueueManager, AutomationQueueStore
 from products.hub.automation.routines import RoutineStore
 from products.hub.automation.service import AutomationService
 from products.hub.automation.tasks import TaskRegistry
+from products.hub.automation.variable_tasks import CreateVariableTask
 
 
 class FakeSignal:
@@ -177,6 +181,48 @@ class AudioPlaybackTaskTests(unittest.TestCase):
         self.assertEqual(events, ["play:background", "marker:next"])
         QTest.qWait(150)
         self.assertIn("complete:background", events)
+
+    def test_audio_path_uses_outputs_from_earlier_tasks(self) -> None:
+        for use_stored_path in (False, True):
+            with self.subTest(use_stored_path=use_stored_path), tempfile.TemporaryDirectory() as directory:
+                events = []
+                factory = PlannedPlayerFactory([("random", "complete", 0)], events)
+                root = Path(directory)
+                audio = root / "Folder with spaces" / "7.mp3"
+                audio.parent.mkdir()
+                audio.touch()
+                registry = TaskRegistry()
+                registry.register(GetRandomNumberTask())
+                registry.register(CreateVariableTask(CustomVariableStore(root / "variables.json"), "routine"))
+                registry.register(PlayAudioTask(player_factory=factory, audio_output_factory=FakeAudioOutput))
+                store = RoutineStore(root / "routines.json")
+                service = AutomationService(store, registry)
+                routine = store.add("Random audio")
+                store.add_task(routine.routine_id, task_type="core.logic_random_number", name="Number",
+                               config={"name": "random_number", "minimum": 7, "maximum": 7})
+                template = str(audio.with_name("{automation.random_number}.mp3"))
+                if use_stored_path:
+                    store.add_task(routine.routine_id, task_type="core.create_routine_variable", name="Path",
+                                   config={"name": "randomfart", "value": template})
+                    template = "{automation.randomfart}"
+                store.add_task(routine.routine_id, task_type="core.play_audio", name="Play",
+                               config={"file": template, "wait_for_completion": True})
+
+                self.assertTrue(service.run_routine(routine.routine_id).succeeded)
+                self.assertEqual(Path(factory.players[0].source.toLocalFile()), audio.resolve())
+                self.assertEqual(events, ["play:random", "complete:random"])
+
+    def test_missing_audio_path_variable_does_not_create_player(self) -> None:
+        events = []
+        factory = PlannedPlayerFactory([], events)
+        handler = PlayAudioTask(player_factory=factory, audio_output_factory=FakeAudioOutput)
+        task = self.audio_task(False)
+        task.config["file"] = str(self.root / "{automation.random_number}.mp3")
+        outcome = handler.execute(task, TriggerEvent("manual", "core", "manual", {}))
+
+        self.assertFalse(outcome.succeeded)
+        self.assertIn("unresolved Variable: {automation.random_number}", outcome.detail)
+        self.assertFalse(factory.players)
 
     def test_checked_playback_waits_for_its_own_completion_and_keeps_ui_responsive(self) -> None:
         events: list[str] = []

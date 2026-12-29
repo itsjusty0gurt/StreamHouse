@@ -83,8 +83,40 @@ def _ini(path: Path) -> QSettings:
     return settings
 
 
-def stage_legacy_preferences(read_native: Callable[[], QSettings], destination: Path) -> None:
-    """Copy a fresh, read-only native preferences snapshot into an inactive stage."""
+LEGACY_PREFERENCE_SOURCES = ("profile", "windows")
+
+
+class LegacyPreferenceConflict(ValueError):
+    def __init__(self, count: int) -> None:
+        super().__init__(
+            f"The legacy profile file and Windows settings disagree on {count} setting(s). "
+            "Both originals were preserved. Relaunch with "
+            "--legacy-preference-source=profile to use the profile values for conflicts, "
+            "or --legacy-preference-source=windows to use the Windows values. "
+            "Settings unique to either source are kept."
+        )
+
+
+def _migration_preference_value(key, value):
+    # Native QSettings stores typed registry values; its INI backend may
+    # return scalar text. Compare the known keys using their Hub types.
+    if key in _INDICES:
+        return _as_integer(value)
+    if key in _BOOLEANS:
+        return value is True or value == "true"
+    if key in {_WIDTHS, _DOCKS}:
+        entries = value if isinstance(value, (tuple, list)) else [value]
+        return tuple(map(_as_integer, entries)) if key == _WIDTHS else tuple(entries)
+    return type(value), value
+
+
+def stage_legacy_preferences(
+    read_native: Callable[[], QSettings], destination: Path, *, conflict_source: str | None = None,
+) -> None:
+    """Merge read-only native preferences with the legacy INI copy in an inactive stage."""
+    if conflict_source is not None and conflict_source not in LEGACY_PREFERENCE_SOURCES:
+        raise ValueError("Unknown source for conflicting legacy preferences.")
+
     def snapshot():
         legacy = read_native()
         values = {key: legacy.value(key) for key in legacy.allKeys()}
@@ -94,36 +126,31 @@ def stage_legacy_preferences(read_native: Callable[[], QSettings], destination: 
 
     original = snapshot()
     _validate_hub_preferences(original)
-    if original and destination.exists():
-        raise ValueError("The migration has two Hub preference sources.")
-    if not original:
-        if snapshot():
-            raise ValueError("Legacy Hub preferences changed during migration.")
-        return
     staged = GuardedHubPreferences(destination)
-    for key, value in original.items():
+    profile = staged._values
+    conflicts = {
+        key for key in original.keys() & profile.keys()
+        if _migration_preference_value(key, original[key])
+        != _migration_preference_value(key, profile[key])
+    }
+    if conflicts and conflict_source is None:
+        raise LegacyPreferenceConflict(len(conflicts))
+    updates = {
+        key: value for key, value in original.items()
+        if key not in profile or (key in conflicts and conflict_source == "windows")
+    }
+    expected = {**profile, **updates}
+    for key, value in updates.items():
         staged.setValue(key, value)
     staged.finish()
     # Read through the live owner, not through the writer's in-memory Qt cache.
     verified = GuardedHubPreferences(destination)
     if snapshot() != original:
         raise ValueError("Legacy Hub preferences changed during migration.")
-    def hub_value(key, value):
-        # Native QSettings stores integers as typed registry values; its INI
-        # backend stores scalar numbers and booleans as text. Compare only
-        # known keys using their authoritative Hub types.
-        if key in _INDICES:
-            return _as_integer(value)
-        if key in _BOOLEANS:
-            return value is True or value == "true"
-        if key in {_WIDTHS, _DOCKS}:
-            entries = value if isinstance(value, (tuple, list)) else [value]
-            return tuple(map(_as_integer, entries)) if key == _WIDTHS else tuple(entries)
-        return type(value), value
-
-    if (not destination.is_file() or original.keys() != verified._values.keys()
-        or any(hub_value(key, value) != hub_value(key, verified._values[key])
-               for key, value in original.items())):
+    if (staged.writes_blocked or expected.keys() != verified._values.keys()
+        or any(_migration_preference_value(key, value)
+               != _migration_preference_value(key, verified._values[key])
+               for key, value in expected.items())):
         raise ValueError("Legacy Hub preferences could not be preserved exactly.")
 
 

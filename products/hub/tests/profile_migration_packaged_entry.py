@@ -20,8 +20,8 @@ def run() -> int:
     os.environ.pop("STREAMHOUSE_DATA_DIR", None)
     consider = profile_migration.ProfileMigration.consider_default_import
 
-    def drive(self, legacy):
-        return consider(self, legacy, read_native_preferences=lambda: QSettings(namespace, "Streamhouse Hub"))
+    def drive(self, legacy, **kwargs):
+        return consider(self, legacy, read_native_preferences=lambda: QSettings(namespace, "Streamhouse Hub"), **kwargs)
 
     profile_migration.ProfileMigration.consider_default_import = drive
     write = profile_migration.ProfileMigration._write_receipt

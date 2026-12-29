@@ -512,6 +512,9 @@ class MainWindow(QMainWindow):
             else routine_store.path.parent.parent.expanduser().resolve()
         )
         self.data_root = data_root
+        # Core owns routine links. Load them before queues or any module
+        # validates its trigger catalog, regardless of registration order.
+        routine_store.load()
         if twitch_command_trigger_store is not None:
             self.twitch_module.bind_command_store(twitch_command_trigger_store)
         if channel_information_store is not None:

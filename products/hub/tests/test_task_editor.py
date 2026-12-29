@@ -715,7 +715,8 @@ class TaskEditorTests(unittest.TestCase):
         self.assertEqual(config["file"], "C:/Sounds/hello.mp3")
         self.assertEqual(config["volume"], 42)
         self.assertTrue(config["wait_for_completion"])
-        self.assertEqual(dialog.variable_picker_buttons, {})
+        self.assertEqual(set(dialog.variable_picker_buttons), {"file"})
+        self.assertIs(dialog.variable_picker_buttons["file"].target, fields["file"])
         self.assertFalse(
             any(
                 "templates support variables" in label.text()
@@ -734,6 +735,18 @@ class TaskEditorTests(unittest.TestCase):
 
         self.assertIn("Audio file was not found", dialog.audio_test_status.text())
         self.assertEqual(dialog.audio_test_status.property("state"), "error")
+
+    def test_audio_preview_explains_missing_routine_variable(self) -> None:
+        dialog = TaskEditorDialog("core.play_audio")
+        fields = dialog.field_widgets["core.play_audio"]
+        template = "C:/Sounds/{automation.random_number}.mp3"
+        fields["file"].setText(template)
+
+        dialog.test_audio_button.click()
+
+        self.assertEqual(dialog.values()["config"]["file"], template)
+        self.assertIn("unresolved Variable: {automation.random_number}", dialog.audio_test_status.text())
+        self.assertIn("Test Run", dialog.test_audio_button.toolTip())
 
     def test_run_routine_form_lists_existing_routines(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

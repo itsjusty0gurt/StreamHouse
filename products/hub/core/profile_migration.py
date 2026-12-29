@@ -150,9 +150,37 @@ def stage_released_chatter(source: Path, stage: Path) -> None:
     atomic_write_bytes(stage / relative, json.dumps(converted).encode("utf-8"))
 
 
-def stage_released_profile(source: Path, stage: Path, *, read_native_preferences) -> None:
+_LEGACY_DIAGNOSTIC_MARKERS = frozenset({
+    "diagnostics/active-session.json",
+    "diagnostics/active-session.json.bak",
+})
+_LEGACY_CHATTER_SAFETY = frozenset({
+    "memory/twitch_chatters-v8-safety.json",
+    "memory/migrations/twitch_chatters-v8-safety.json",
+})
+# The released JSON store writes <stem>-<UTC timestamp>-<id><suffix>.
+# For a .json.bak input, Path.stem retains the .json component.
+_LEGACY_TWITCH_QUARANTINE = re.compile(
+    r"twitch/corrupt/(?P<stem>[a-z0-9_-]+)(?P<backup>\.json)?"
+    r"-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.(?(backup)bak|json)"
+)
+
+
+def _legacy_recovery_primary(relative: str, headers: dict[str, int]) -> str | None:
+    if relative in _LEGACY_CHATTER_SAFETY:
+        return "memory/twitch_chatters.json"
+    match = _LEGACY_TWITCH_QUARANTINE.fullmatch(relative)
+    if match is None:
+        return None
+    primary = f"twitch/{match['stem']}.json"
+    return primary if primary in headers and _tracked_store(primary) else None
+
+
+def stage_released_profile(
+    source: Path, stage: Path, *, read_native_preferences, preference_conflict_source: str | None = None,
+) -> None:
     """Build a closed, validated Alpha candidate, leaving legacy recovery data in place."""
-    from products.hub.core.preferences import stage_legacy_preferences
+    from products.hub.core.preferences import LegacyPreferenceConflict, stage_legacy_preferences
 
     headers = _profile_headers(source)
     generation = _generation(source)
@@ -165,6 +193,15 @@ def stage_released_profile(source: Path, stage: Path, *, read_native_preferences
                 raise ProfileStartupBlocked(f"{primary} is missing but a legacy recovery copy exists.")
             continue
         if relative in SECRET_NAMES or relative == PREFERENCE_NAME:
+            continue
+        if relative in _LEGACY_DIAGNOSTIC_MARKERS:
+            continue
+        recovery_primary = _legacy_recovery_primary(relative, headers)
+        if recovery_primary is not None:
+            # Evidence can coexist with a valid active store; it cannot replace
+            # a missing store or supply records/links to the staged profile.
+            if recovery_primary not in generation:
+                raise ProfileStartupBlocked(f"{recovery_primary} is missing but legacy recovery evidence exists.")
             continue
         if relative.startswith(("logs/", "crashes/", "runtime/", "support/")):
             continue
@@ -197,7 +234,13 @@ def stage_released_profile(source: Path, stage: Path, *, read_native_preferences
     stage_released_credentials(source, stage)
     if PREFERENCE_NAME in generation:
         atomic_write_bytes(stage / PREFERENCE_NAME, (source / PREFERENCE_NAME).read_bytes())
-    stage_legacy_preferences(read_native_preferences, stage / PREFERENCE_NAME)
+    try:
+        stage_legacy_preferences(
+            read_native_preferences, stage / PREFERENCE_NAME,
+            conflict_source=preference_conflict_source,
+        )
+    except LegacyPreferenceConflict as error:
+        raise ProfileStartupBlocked(str(error)) from None
     if "memory/twitch_chatters.json" in generation:
         stage_released_chatter(source, stage)
     admit_profile(stage, source, False)
@@ -244,7 +287,9 @@ class ProfileMigration:
             raise ProfileStartupBlocked("The migration receipt is invalid. Recovery evidence was preserved.") from None
         return value
 
-    def consider_default_import(self, legacy: Path, *, read_native_preferences=None) -> None:
+    def consider_default_import(
+        self, legacy: Path, *, read_native_preferences=None, preference_conflict_source: str | None = None,
+    ) -> None:
         """Resume before admission, or select an absent default destination once."""
         self._require_ownership()
         if _entry(self.work) is not None:
@@ -267,6 +312,7 @@ class ProfileMigration:
 
         self.run(legacy, lambda old, stage: stage_released_profile(
             old, stage, read_native_preferences=read_native_preferences,
+            preference_conflict_source=preference_conflict_source,
         ))
 
     def _write_receipt(self, value: dict) -> None:

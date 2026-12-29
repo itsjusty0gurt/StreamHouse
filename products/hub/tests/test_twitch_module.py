@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
+import json
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
@@ -14,10 +19,21 @@ from products.hub.automation.models import (
 from products.hub.automation.routines import RoutineStore
 from products.hub.automation.task_catalog import CORE_TASK_METADATA
 from products.hub.automation.tasks import TaskRegistry
+from products.hub.automation.variable_providers import CounterVariableProvider
 from products.hub.automation.variable_registry import VariableRegistry
+from products.hub.core.backup import (
+    BackupComponent,
+    BackupError,
+    BackupManager,
+    BackupPreset,
+)
+from products.hub.counters.models import CounterDefinition
+from products.hub.counters.service import CounterService
+from products.hub.counters.store import CounterStore
 from products.hub.modules import (
     ActionRegistry,
     AutomationSubpageRegistry,
+    BackupContributor,
     BackupContributorRegistry,
     ModuleContext,
     ModuleEnablementStore,
@@ -29,8 +45,10 @@ from products.hub.modules import (
 from products.hub.modules.bootstrap import CORE_MODULE_CAPABILITIES
 from products.hub.modules.bundled.twitch import TWITCH_MODULE_ID, TwitchModule
 from products.hub.twitch.automation_triggers import TwitchEventTriggerStore
+from products.hub.twitch.commands import TwitchCommandTriggerStore
 from products.hub.twitch.models import TwitchMessage
 from products.hub.twitch.tasks import TWITCH_TASK_LABELS
+from shared.streamhouse_runtime import json_store
 
 
 class _UnexpectedTwitchHandler:
@@ -317,3 +335,99 @@ def test_twitch_ui_and_backup_contributions_follow_module_availability(
     assert module.channel_information_store.path == (
         tmp_path / "twitch" / "channel-information.json"
     )
+
+
+def _command_backup(tmp_path):
+    counters = CounterStore(tmp_path / "counters")
+    counters.create(CounterDefinition("points", "Points", "point", "points"))
+    variables = VariableRegistry()
+    variables.register(CounterVariableProvider(CounterService(counters)))
+    routines = RoutineStore(tmp_path / "automation" / "routines.json")
+    routines.load()
+    module = TwitchModule()
+    module.command_store = TwitchCommandTriggerStore(
+        tmp_path / "twitch" / "commands.json", routines, variables
+    )
+    command = module.command_store.add("points", "Total: {counter.points.total}")
+    contributor = BackupContributor(
+        contributor_id="twitch.commands",
+        owner_module_id=TWITCH_MODULE_ID,
+        display_name="Commands",
+        schema_version=TwitchCommandTriggerStore.VERSION,
+        export=module._backup_commands_export,
+        validate=module._backup_commands_validate,
+    )
+    return counters, variables, command, contributor
+
+
+def test_command_backup_does_not_wait_on_live_counter_catalog(tmp_path, monkeypatch):
+    counters, variables, command, contributor = _command_backup(tmp_path)
+    backup_in_snapshot = Event()
+    catalog_holds_index = Event()
+    index_lock = counters._index_lock
+    load_index = counters._index_storage.load
+
+    class CheckedIndexLock:
+        def __enter__(self):
+            # Fail on the demonstrated back-edge instead of deadlocking pytest.
+            assert index_lock.acquire(blocking=False), (
+                "Backup requested the live Counter index while holding publication"
+            )
+
+        def __exit__(self, *_exc):
+            index_lock.release()
+
+    def load_live_index(*args, **kwargs):
+        if json_store._GUARDED_PUBLICATION.acquire(blocking=False):
+            json_store._GUARDED_PUBLICATION.release()
+            pytest.fail("Backup did not hold the publication guard")
+        catalog_holds_index.set()
+        return load_index(*args, **kwargs)
+
+    def export(root):
+        backup_in_snapshot.set()
+        assert catalog_holds_index.wait(5)
+        return contributor.export(root)
+
+    monkeypatch.setattr(counters, "_index_lock", CheckedIndexLock())
+    monkeypatch.setattr(counters._index_storage, "load", load_live_index)
+    contributions = BackupContributorRegistry()
+    contributions.register(replace(contributor, export=export))
+    manager = BackupManager(tmp_path, contributors=contributions)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        backup = workers.submit(
+            manager.create, "automatic", preset=BackupPreset.CUSTOM,
+            components=(BackupComponent.COMMANDS,),
+        )
+        assert backup_in_snapshot.wait(5)
+        catalog = workers.submit(variables.definitions)
+        archive = backup.result(timeout=10)
+        assert "counter.points.total" in {item.name for item in catalog.result(timeout=10)}
+
+    assert BackupComponent.COMMANDS in manager.inspect(archive).components
+    with ZipFile(archive) as saved:
+        payload = json.loads(saved.read("components/commands.json"))
+    assert [item["trigger_id"] for item in payload["triggers"]] == [command.trigger_id]
+    assert payload["triggers"][0]["routine_id"] == command.routine_id
+
+
+@pytest.mark.parametrize("invalid", ["missing-routine", "malformed-template"])
+def test_command_backup_still_rejects_invalid_saved_dependencies(tmp_path, invalid):
+    _counters, _variables, _command, contributor = _command_backup(tmp_path)
+    routine_path = tmp_path / "automation/routines.json"
+    payload = json.loads(routine_path.read_bytes())
+    if invalid == "missing-routine":
+        payload["routines"].clear()
+    else:
+        payload["routines"][0]["tasks"][0]["config"]["message"] = "Total: {points}"
+    invalid_bytes = json.dumps(payload).encode("utf-8")
+    routine_path.write_bytes(invalid_bytes)
+    contributions = BackupContributorRegistry()
+    contributions.register(contributor)
+    manager = BackupManager(tmp_path, contributors=contributions)
+
+    with pytest.raises(BackupError, match="Commands data is invalid"):
+        manager.create(preset=BackupPreset.CUSTOM, components=(BackupComponent.COMMANDS,))
+
+    assert manager.latest() is None
+    assert routine_path.read_bytes() == invalid_bytes

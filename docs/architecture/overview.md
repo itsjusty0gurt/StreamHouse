@@ -1956,6 +1956,10 @@ definition before retiring active files; the archive is local to the profile,
 separate from active inventory and portable transfer, and is subject to viewer
 erasure. A bound worker replays its own anchored transaction under the
 publication gate; failed replay blocks guarded readers until cold recovery.
+Backup snapshots retain the publication gate. The Twitch command contributor
+validates saved command-to-routine links and template syntax on detached
+stores; it does not consult live Variable providers or editor caches under
+that gate. Live command authoring retains its full Variable validation.
 Editors adopt the same committed models and permits on Qt. Window close is
 deferred during publication, and direct Qt loop exit cannot release profile
 ownership early. Restore anchors after runtime shutdown and preference drain.

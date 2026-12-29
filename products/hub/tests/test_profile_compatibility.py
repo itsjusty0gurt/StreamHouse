@@ -59,7 +59,8 @@ def test_fresh_root_admission_and_profile_preferences_are_process_local(roots):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Automatic Alpha migration is Windows-only")
-def test_default_startup_automatically_activates_a_qualified_alpha_profile(roots, monkeypatch, tmp_path):
+@pytest.mark.parametrize("choice", [None, "profile", "windows"])
+def test_default_startup_automatically_activates_a_qualified_alpha_profile(roots, monkeypatch, tmp_path, choice):
     from types import SimpleNamespace
     from PySide6.QtCore import QSettings
     from products.hub.core.profile_migration import ProfileMigration
@@ -68,12 +69,19 @@ def test_default_startup_automatically_activates_a_qualified_alpha_profile(roots
     source = legacy / "automation/core_triggers.json"
     source.parent.mkdir(parents=True)
     source.write_bytes(b'{"version":2,"triggers":[]}')
+    native_path = tmp_path / "legacy-native-fixture.ini"
+    if choice is not None:
+        (legacy / "hub-ui.ini").write_bytes(b"[window]\nautomation_tab=2\n")
+        windows = QSettings(str(native_path), QSettings.Format.IniFormat)
+        windows.setValue("window/automation_tab", 3)
+        windows.sync()
+    before = _snapshot(legacy)
     start = ProfileMigration.consider_default_import
 
-    def isolated_preferences(self, legacy_root):
+    def isolated_preferences(self, legacy_root, **kwargs):
         start(self, legacy_root, read_native_preferences=lambda: QSettings(
-            str(tmp_path / "legacy-native-fixture.ini"), QSettings.Format.IniFormat,
-        ))
+            str(native_path), QSettings.Format.IniFormat,
+        ), **kwargs)
 
     monkeypatch.setattr(ProfileMigration, "consider_default_import", isolated_preferences)
     monkeypatch.setattr("products.hub.hub_main.Logger.setup", lambda **_: None)
@@ -85,8 +93,23 @@ def test_default_startup_automatically_activates_a_qualified_alpha_profile(roots
             session_id="test", logs_directory=root / "logs", NORMAL_LOG_RETENTION=1,
             install_exception_hooks=lambda: None, checkpoint=lambda _: None,
         )
-    assert main(diagnostics_factory=diagnostics, runner=lambda _: None, notice=pytest.fail) == 0
-    assert source.read_bytes() == b'{"version":2,"triggers":[]}'
+    if choice is not None:
+        from products.hub.core.preferences import GuardedHubPreferences
+
+        notices = []
+        assert main(diagnostics_factory=lambda _: pytest.fail("Diagnostics must not start"),
+                    notice=notices.append) == 1
+        assert "--legacy-preference-source=profile" in notices[0]
+        assert "--legacy-preference-source=windows" in notices[0]
+        assert not root.exists() and _snapshot(legacy) == before
+
+    assert main(diagnostics_factory=diagnostics, runner=lambda _: None, notice=pytest.fail,
+                legacy_preference_source=choice) == 0
+    assert _snapshot(legacy) == before
+    if choice is not None:
+        assert GuardedHubPreferences(root / "hub-ui.ini").value("window/automation_tab", type=int) == (
+            2 if choice == "profile" else 3
+        )
 
 
 def test_explicit_unmarked_data_is_not_adopted(roots, tmp_path):

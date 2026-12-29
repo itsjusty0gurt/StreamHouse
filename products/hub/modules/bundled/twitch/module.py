@@ -758,11 +758,12 @@ class TwitchModule:
             Logger.warning(f"Twitch command !{invocation} failed.", source="TWITCH")
 
     def _backup_commands_export(self, project_root: object) -> Mapping[str, object]:
-        assert self.command_store is not None
-        path = Path(project_root) / "twitch" / "commands.json"
         root = Path(project_root)
         routines = RoutineStore(root / "automation/routines.json")
-        commands = TwitchCommandTriggerStore(path, routines, self.command_store.variable_registry)
+        # The snapshot holds the publication gate. Validate the persisted
+        # routine links and template syntax without entering live providers
+        # (such as Counters, which take their own lock before reading stores).
+        commands = TwitchCommandTriggerStore(root / "twitch/commands.json", routines)
         payload = commands.load(initialize=False)
         return {
             "version": TwitchCommandTriggerStore.VERSION,
@@ -771,7 +772,12 @@ class TwitchModule:
 
     def _backup_commands_validate(self, payload: object) -> None:
         assert self.command_store is not None
-        self.command_store._parse_payload(payload)
+        # Export already checked links against the saved routines, not the live
+        # editor cache. Validate the payload on a detached parser as well.
+        commands = TwitchCommandTriggerStore(
+            self.command_store.path, RoutineStore(self.command_store.routine_store.path)
+        )
+        commands._parse_payload(payload, check_links=False)
 
     def _backup_channel_information_export(
         self,

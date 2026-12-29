@@ -808,20 +808,33 @@ def test_provider_cache_handoff_carries_models_and_write_permits(profile):
 def test_main_window_registers_modules_on_a_protected_profile(profile):
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication
+    from products.hub.automation.routines import RoutineStore
     from products.hub.modules.bootstrap import create_bundled_module_registry
+    from products.hub.obs_service.triggers import ObsTriggerStore
     from products.hub.ui.main_window import MainWindow
 
     application = QApplication.instance() or QApplication([])
     with HubInstanceLock(profile) as lock:
+        routines = RoutineStore(profile / "automation/routines.json")
+        routines.load()
+        routine = routines.add("Persisted OBS routine")
+        store = ObsTriggerStore(profile / "obs/triggers.json", routines)
+        store.load()
+        trigger = store.add(routine.routine_id, "CurrentProgramSceneChanged", filters={"sceneName": "Fixture"})
+        original_triggers = store.path.read_bytes()
         inventory = compatibility.admit_profile(profile, profile.parent / "legacy", False, recovery_lock=lock)
         with bind_data_profile(profile), bind_store_inventory(inventory):
             modules = create_bundled_module_registry()
             window = MainWindow(data_root=profile, module_registry=modules, auto_upgrade_permissions=False)
             try:
+                provider = window.trigger_provider_registry.get("obs.automation")
+                assert provider.store.get(trigger.trigger_id).routine_id == routine.routine_id
+                assert window.automation_page.routine_store.get(routine.routine_id).trigger_ids == (trigger.trigger_id,)
                 assert window.twitch_module._context.profile_publication is window.profile_publication
                 assert not window.profile_publication.busy
                 assert window.close()
                 assert window.persistence_shutdown_ok
+                assert store.path.read_bytes() == original_triggers
             finally:
                 window.deleteLater()
                 QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)

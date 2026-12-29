@@ -51,6 +51,97 @@
 
 ## Active development focus
 
+**2026-12-29 — Startup hang traced to a Backup/Counter deadlock.**
+Two live thread samples showed the GUI refreshing Variable definitions
+with the Counter index lock held while waiting for guarded publication.
+The automatic Backup worker held that publication guard while validating
+Twitch commands, and waited for the same Counter lock via the live
+Variable catalog. Local stack evidence: `.test-tmp/hub-live-gui-stack-20261229-080345/`.
+
+A synchronized, disposable-profile regression reproduced the lock cycle
+before the correction. Twitch command snapshots now validate saved
+routine links and template syntax on detached stores without consulting
+the live Variable catalog. Backup keeps its publication guard and
+source-generation checks; live command validation is unchanged.
+Regression coverage checks concurrent catalog refresh and archive
+publication, and rejects missing managed routines and malformed
+templates without replacing the source. This is separate from the
+historical native crash. The streaming profile and installed executable
+were not changed.
+
+Focused Backup, Twitch command, Counter, and protected profile tests
+passed 115 tests and 34 subtests. The attempted broader test run stopped
+with native exception
+`0x80000003` in the Qt WebEngine chat view constructor during
+`test_main_window_registers_modules_on_a_protected_profile`. That run
+did not complete and does not qualify the regression gate.
+
+The subsequent root `dist` package is labeled **Version 0.4.0-alpha —
+Backup/Counter Deadlock Fix**. It includes the migration and startup
+corrections below and Variable-based paths for Play Audio File. It was
+built from the working tree before committing and has no embedded source
+commit. The session log verified startup completion in 4.0 seconds and
+successful automatic backup publication, with no errors or traceback.
+The maintainer confirmed additional restarts, representative Automation
+checks, and successful playback using a Variable path. The maintainer
+also reported manually replacing the unresolved trigger link surfaced by
+the backup warning; the upgrade does not automatically repair links.
+This is a tested branch checkpoint, not integration or release
+qualification; the uninterrupted regression gate remains open.
+
+**2026-12-28 — Populated migrated profile startup ordering corrected.**
+OBS registered its trigger catalog before Core had loaded the routine
+links; Twitch's later catalog startup could not retroactively fix the OBS
+registration failure. Core now loads the shared routine store before
+queues and provider catalogs validate references. The protected-profile
+MainWindow regression reproduced the startup exception before the fix.
+The focused run passed 35 tests; four artifact-dependent cases were skipped
+in that run. A populated disposable legacy profile migrated with the
+explicit profile preference choice, opened the full Hub window, ran a
+linked startup routine, and restarted cleanly. The legacy files and
+synthetic Windows preferences were unchanged. The rebuilt root `dist`
+package then opened the same populated disposable profile twice and shut
+down cleanly both times. Evidence is under
+`.test-tmp/populated-migration-startup-20261228-170450/`. The streaming
+profile was neither accessed nor launched during the fix and validation.
+The full regression and final 0.4 release qualification remain open.
+
+**2026-12-28 — Conflicting legacy preferences blocked the next upgrade attempt.**
+Disposable reproduction showed that both the legacy profile INI and the
+Windows preference source were valid, but the previous migration rejected
+their coexistence before activation. Migration now retains settings unique
+to either source and merges equivalent shared values. Disagreeing settings
+require an explicit startup choice: `--legacy-preference-source=profile`
+or `--legacy-preference-source=windows`. The choice applies only to
+conflicts. Both originals remain intact; only the staged new profile gets
+the merged settings.
+
+Disposable startup coverage verified blocking without a choice, both
+explicit choices, preservation of both inputs, and no replay on restart.
+Focused release, migration, single-instance and preference validation
+passed **119 tests and 10 subtests**, including fixtures from the four
+released Alpha packages. No streaming profile or production settings were
+accessed for that validation. The later combined package is recorded above.
+
+**2026-12-28 — Legacy recovery artifacts blocked first launch of the 0.4 Develop build.**
+The default migration rejected a legacy profile containing Twitch quarantine
+files, a v8 chatter-history safety snapshot, and a diagnostics session-marker
+backup. It refused writable startup without activating a new profile. A
+disposable fixture reproduced the exact error. The correction recognizes only
+the known artifact paths and released Twitch quarantine filename format.
+These artifacts stay byte-for-byte in the legacy root and are not imported
+into the new profile. Active stores still require normal validation; missing
+primaries and unknown entries still block migration. Quarantined trigger
+definitions are not restored and routine links are not rewritten.
+
+Focused migration, transaction, persistence, and release validation passed
+**196 tests and 10 subtests**, with no failures or skips. This includes fixture
+profiles produced by the four published Alpha packages. The uninterrupted
+full suite and a new installer have not been run for this correction.
+
+The correction is on `codex/legacy-profile-recovery-artifacts`. Final
+release qualification and remaining authenticated testing stay open.
+
 **2026-12-27 — Automation Stability Pass 2D integrated into `develop`.**
 `develop` fast-forwarded from `f376aef3` to the accepted `2549b77`
 implementation before this documentation-only follow-up. The fresh,

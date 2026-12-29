@@ -281,6 +281,21 @@ not a guarantee of moving credentials to another Windows user or machine.
   and support bundles continue to exclude runtime recovery evidence. Before
   connecting ordinary runtime writers, test interruption during cleanup and
   ensure privacy deletion cannot leave replayable or unnecessary private copies.
+- **Legacy import:** recognized Twitch quarantine filenames, legacy v8 chatter
+  safety snapshots, and exact diagnostic session markers can remain in the
+  unchanged legacy root without entering the new profile. Recovery artifacts
+  never replace active stores or supply trigger definitions or routine links.
+  Where an artifact refers to a store, its primary must be present and pass
+  normal staged validation. Unrecognized files still block automatic import.
+- **Legacy preferences:** preserve settings unique to either the legacy profile
+  INI or Windows registry. Equal values merge automatically, treating equivalent
+  native and INI representations of known Hub settings as equal. If values
+  disagree, writable startup stops before activation and explains the explicit
+  one-time choice: launch with `--legacy-preference-source=profile` or
+  `--legacy-preference-source=windows` to use that source for conflicts only.
+  Both inputs must validate, and neither is modified. The verified merged result
+  is written only to the staged new profile. A completed migration does not
+  reapply the choice on later starts.
 
 Migration publishes an ownership marker before stage creation. Transaction
 writers publish one before writing a named preparation file. Cleanup removes

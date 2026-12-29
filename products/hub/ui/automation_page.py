@@ -1763,7 +1763,7 @@ class TaskEditorDialog(QDialog):
             {"key": "duration_seconds", "label": "Display duration", "kind": "number", "default": 5, "minimum": 1, "maximum": 60, "suffix": " seconds"},
         ),
         "core.play_audio": (
-            {"key": "file", "label": "Audio file", "kind": "file", "default": "", "required": True, "placeholder": "C:/path/to/sound.ogg, .mp3, or .wav"},
+            {"key": "file", "label": "Audio file", "kind": "file", "default": "", "required": True, "placeholder": "C:/Sounds/{automation.random_number}.mp3"},
             {"key": "volume", "label": "Volume", "kind": "number", "default": 80, "minimum": 0, "maximum": 100, "suffix": "%"},
             {"key": "wait_for_completion", "label": "", "kind": "bool", "default": False, "text": "Wait until audio finishes"},
             {"key": "timeout_seconds", "label": "Timeout", "kind": "number", "default": 30.0, "minimum": 0.1, "maximum": 86400.0, "suffix": " seconds"},
@@ -2130,6 +2130,10 @@ class TaskEditorDialog(QDialog):
             self._audio_preview = PlayAudioTask()
             preview_row = QHBoxLayout()
             self.test_audio_button = QPushButton("Test Audio")
+            self.test_audio_button.setToolTip(
+                "Previews a file using currently available Variables. "
+                "Use Test Run to produce Variables from earlier tasks."
+            )
             self.audio_test_status = QLabel("")
             self.audio_test_status.setWordWrap(True)
             preview_row.addWidget(self.test_audio_button)
@@ -2747,7 +2751,7 @@ class TaskEditorDialog(QDialog):
                 trigger_id="audio-preview",
                 service="core",
                 trigger_type="preview",
-                context={},
+                context=self.variables,
             ),
         )
         self.audio_test_status.setText(result.detail)
